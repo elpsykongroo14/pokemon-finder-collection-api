@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "collection-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+
+  // rate limiter: 60 requests per 60 s per key (the client IP, see src/index.ts).
+  // namespace_id must differ from the proxy's "1001": two Workers that use the
+  // same id share the same counters.
+  "ratelimits": [
+    {
+      "name": "API_RATE_LIMITER",
+      "namespace_id": "2001",
+      "simple": { "limit": 60, "period": 60 },
+    },
+  ],
+}
