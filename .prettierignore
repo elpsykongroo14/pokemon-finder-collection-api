@@ -1,0 +1,6 @@
+# generated or installed files: not ours to format
+node_modules/
+.wrangler/
+dist/
+worker-configuration.d.ts
+package-lock.json
