@@ -6,8 +6,8 @@
 //answers. curl, scripts an servers ignore it. the token is the security
 
 const ALLOWED_ORIGINS: readonly string[] = [
-  "https://localhost:5173", //vite dev server
-  "https://localhost:4173", //vite preview, used by the react app's playwright tests
+  "http://localhost:5173", //vite dev server
+  "http://localhost:4173", //vite preview, used by the react app's playwright tests
 ];
 
 //https only, one optional subdomain label, nothing before of after the host
