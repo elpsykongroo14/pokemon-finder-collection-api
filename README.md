@@ -1,65 +1,105 @@
-# One pipeline for the collection API.
+# collection-api
 
-#
+A Cloudflare Worker (TypeScript) that will store
+[Pokémon Finder](https://github.com/elpsykongroo14/pokemon-finder-react) card
+collections in a D1 database. There are no accounts: a collection is identified
+by a capability token. The design is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
-# pull request ──► check (format, lint, typecheck, tests, dry-run deploy)
+Live at `https://collection-api.tcg-proxy.workers.dev`.
 
-# push to main ──► check ──► deploy ──► smoke test production
+**Status:** walking skeleton (roadmap phase C1). Only `GET /v1/health` exists;
+the database arrives in C2, tokens in C3, the collection routes in C4.
 
-#
+## Routes
 
-# Nothing reaches production without passing `check` on the same commit.
+| Method and path  | Answer                 |
+| ---------------- | ---------------------- |
+| `GET /v1/health` | `200 {"ok":true}`      |
+| anything else    | `404` or `405` (below) |
 
-name: Pipeline
+Every error has the same shape:
 
-on:
-pull_request:
-branches: [main]
-push:
-branches: [main]
+```json
+{ "error": { "code": "not_found", "message": "No such route." } }
+```
 
-# least privilege: this workflow only reads the repository
+## What happens to a request, in order
 
-permissions:
-contents: read
+1. **Preflight:** `OPTIONS` is answered with `204` and the CORS preflight
+   headers (`Max-Age` 7200 s). Nothing else runs.
+2. **Rate limit:** 60 requests per 60 s per client IP (`429` with
+   `Retry-After: 60` above that). Preflights are not counted.
+3. **Routing:** `404 not_found` for an unknown path (a trailing slash counts as
+   a different path), `405 method_not_allowed` with an `Allow` header for a known
+   path and the wrong method.
+4. **Handler.**
 
-# a newer push to the same pull request makes the older run pointless:
+Every response, errors included, gets `Vary: Origin`, plus
+`Access-Control-Allow-Origin` for allowed origins. An unexpected error becomes
+`500 internal_error` with a fixed message; the details go to the log only.
 
-# cancel it. runs on main are never cancelled (they deploy); they queue.
+## Who may call it from a browser (CORS)
 
-concurrency:
-group: ${{ github.workflow }}-${{ github.ref }}
-cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+The same allowlist as
+[tcg-proxy](https://github.com/elpsykongroo14/pokemon-finder-tcg-proxy):
+`http://localhost:5173`, `http://localhost:4173`, and the React app's Pages
+production and preview hosts (`https://*.pokemon-finder-react-b8o.pages.dev`,
+one subdomain label at most). **If the app's host changes, change both repos.**
 
-jobs:
-check:
-runs-on: ubuntu-latest
-timeout-minutes: 10
-steps: - uses: actions/checkout@v4 - uses: actions/setup-node@v4
-with:
-node-version: 22
-cache: npm # wrangler, typescript, vitest... exactly as recorded in package-lock.json - run: npm ci - name: Check formatting
-run: npm run format:check - name: Lint
-run: npm run lint # `wrangler types` first (Env comes from wrangler.jsonc), then tsc. # the only step that checks types: wrangler and vitest both strip them - name: Typecheck
-run: npm run typecheck - name: Tests
-run: npm test - name: Deploy dry run (bundles and lists bindings, uploads nothing)
-run: npm run deploy:dry-run
+## Configuration
 
-deploy:
-needs: check
-if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-runs-on: ubuntu-latest
-timeout-minutes: 10 # the GitHub environment that holds this repo's Cloudflare token, # limited to the main branch in the repository settings
-environment: production # at most one production deploy at a time: a second one waits # (false = queue it, never cancel a deploy that is running)
-concurrency:
-group: collection-api-production
-cancel-in-progress: false
-steps: - uses: actions/checkout@v4 - uses: actions/setup-node@v4
-with:
-node-version: 22
-cache: npm - run: npm ci - name: Deploy
-run: npm run deploy
-env:
-CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }} # API_URL is configuration, not a secret: an environment VARIABLE - name: Smoke test production
-run: bash scripts/smoke.sh "${{ vars.API_URL }}"
+| Name               | Kind                  | Where it lives   |
+| ------------------ | --------------------- | ---------------- |
+| `API_RATE_LIMITER` | rate limiting binding | `wrangler.jsonc` |
+
+There are no secrets. The `Env` type is generated from `wrangler.jsonc` by
+`npm run types` into `worker-configuration.d.ts`, which is **not committed**:
+`npm run typecheck` regenerates it every time.
+
+## Run it locally
+
+Node 22, like CI.
+
+```bash
+npm ci
+npm run types   # once after cloning, so your editor knows the Env type
+npm run dev     # http://localhost:8787
+curl -i http://localhost:8787/v1/health
+```
+
+`wrangler dev` simulates the rate limiter locally.
+
+## Checks
+
+| Command                  | What it checks                                           |
+| ------------------------ | -------------------------------------------------------- |
+| `npm run format:check`   | Prettier formatting (`npm run format` fixes it)          |
+| `npm run lint`           | ESLint with typescript-eslint                            |
+| `npm run typecheck`      | `wrangler types`, then `tsc --noEmit` (src and tests)    |
+| `npm test`               | Vitest: router unit tests, HTTP tests via `worker.fetch` |
+| `npm run deploy:dry-run` | bundles and lists bindings, uploads nothing              |
+
+## Deploy
+
+Only CI deploys (`.github/workflows/pipeline.yml`). Pull requests run every check
+above. A push to `main` runs them again, deploys, then runs
+`scripts/smoke.sh` against production.
+
+- The Cloudflare API token lives in the GitHub environment `production`
+  (deployments from `main` only). It is used by this repo only, and has the
+  Workers **Editor** role on this one Worker: it can deploy `collection-api` and
+  nothing else.
+- Creating a Worker needs a broader role than deploying one, so the Worker was
+  created once by hand in the Cloudflare dashboard, then CI took over.
+- `API_URL` (the base URL for the smoke test) is a variable of the
+  `production` environment.
+
+## Version notes
+
+- **Vitest stays on 4.x** until `@cloudflare/vitest-pool-workers` (used from
+  C2) supports Vitest 5.
+- **TypeScript stays on 6.0** until `typescript-eslint` supports TypeScript 7.
+- **Prettier is pinned exactly:** a formatting change only ever comes from a
+  commit that upgrades Prettier.
+- **`compatibility_date`** changes in its own commit, after reading the
+  compatibility-flags changelog.
