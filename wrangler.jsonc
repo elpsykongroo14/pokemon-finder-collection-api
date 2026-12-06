@@ -14,4 +14,16 @@
       "simple": { "limit": 60, "period": 60 },
     },
   ],
+
+  // D1: the collection database. "DB" is the name the code uses (env.DB);
+  // database_name is the name in the Cloudflare dashboard and in wrangler
+  // commands; database_id is the database's permanent identity.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "collection-api",
+      "database_id": "22bdfa92-db6b-49b3-9b89-8465b726523e",
+      "migrations_dir": "migrations",
+    },
+  ],
 }
