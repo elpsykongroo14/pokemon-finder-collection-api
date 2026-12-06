@@ -17,6 +17,21 @@ const IP = "203.0.113.7"; //an address for documentation: never a real client
 //same constructor at runtime, typed as an incoming request
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
+//TEMPORARY (C2 part 1 -> part 4): no route uses the database yet, so these
+//tests get a stand-in that throws the moment anything touches it. part 4
+//replaces it with a real local D1 and deletes this function.
+//`as D1Database`: a cast, i.e. "trust me" to TypeScript. acceptable here only
+//because the Proxy guarantees any use fails loudly instead of silently.
+function unusedDatabase(): D1Database {
+  return new Proxy({} as D1Database, {
+    get(_target, property) {
+      throw new Error(
+        `env.DB.${String(property)} used, but no test database exists yet`,
+      );
+    },
+  });
+}
+
 interface FakeEnvOptions {
   allowed?: boolean; //what the fake limiter answers
   limiterThrows?: boolean; //simulate an outage of the binding
@@ -32,7 +47,10 @@ function makeEnv({
   });
   //`satisfies Env`: if the real Env gains a binding (a database),
   //this line stops compling until the fake one too
-  const env = { API_RATE_LIMITER: { limit } } satisfies Env;
+  const env = {
+    API_RATE_LIMITER: { limit },
+    DB: unusedDatabase(),
+  } satisfies Env;
   return { env, limit };
 }
 
