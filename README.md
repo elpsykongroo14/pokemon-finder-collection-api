@@ -7,8 +7,9 @@ by a capability token. The design is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
 Live at `https://collection-api.tcg-proxy.workers.dev`.
 
-**Status:** walking skeleton (roadmap phase C1). Only `GET /v1/health` exists;
-the database arrives in C2, tokens in C3, the collection routes in C4.
+**Status:** roadmap phase C2. Only `GET /v1/health` exists. The database schema
+exists (`migrations/`) but no route uses it yet; tokens arrive in C3, the
+collection routes in C4.
 
 ## Routes
 
@@ -48,9 +49,10 @@ one subdomain label at most). **If the app's host changes, change both repos.**
 
 ## Configuration
 
-| Name               | Kind                  | Where it lives   |
-| ------------------ | --------------------- | ---------------- |
-| `API_RATE_LIMITER` | rate limiting binding | `wrangler.jsonc` |
+| Name               | Kind                                       | Where it lives   |
+| ------------------ | ------------------------------------------ | ---------------- |
+| `API_RATE_LIMITER` | rate limiting binding                      | `wrangler.jsonc` |
+| `DB`               | D1 database `collection-api` (region WEUR) | `wrangler.jsonc` |
 
 There are no secrets. The `Env` type is generated from `wrangler.jsonc` by
 `npm run types` into `worker-configuration.d.ts`, which is **not committed**:
@@ -67,17 +69,42 @@ npm run dev     # http://localhost:8787
 curl -i http://localhost:8787/v1/health
 ```
 
-`wrangler dev` simulates the rate limiter locally.
+`wrangler dev` simulates the rate limiter locally, and uses a **local** D1
+database (a SQLite file under `.wrangler/state/`, not committed).
+
+## Database
+
+The schema is built only by the numbered SQL files in `migrations/`, applied in
+order. Each database records which ones it has applied (table `d1_migrations`).
+
+```bash
+npx wrangler d1 migrations list  collection-api --local   # what is pending
+npx wrangler d1 migrations apply collection-api --local   # apply it
+npx wrangler d1 execute collection-api --local --command "SELECT ..."
+rm -rf .wrangler/state   # throw the local database away; apply again to rebuild
+```
+
+- **Always write `--local` or `--remote`.** `--remote` is the real database.
+- **Never edit a migration that has been applied to a shared database**
+  (remote, staging): write a new one. Wrangler does not notice an edited file.
+- Every table is `STRICT`; tables with a composite key are `WITHOUT ROWID`.
+  The reasons are in `docs/DESIGN.md` and the roadmap's decisions D-C8 and D-C14.
 
 ## Checks
 
-| Command                  | What it checks                                           |
-| ------------------------ | -------------------------------------------------------- |
-| `npm run format:check`   | Prettier formatting (`npm run format` fixes it)          |
-| `npm run lint`           | ESLint with typescript-eslint                            |
-| `npm run typecheck`      | `wrangler types`, then `tsc --noEmit` (src and tests)    |
-| `npm test`               | Vitest: router unit tests, HTTP tests via `worker.fetch` |
-| `npm run deploy:dry-run` | bundles and lists bindings, uploads nothing              |
+| Command                  | What it checks                                        |
+| ------------------------ | ----------------------------------------------------- |
+| `npm run format:check`   | Prettier formatting (`npm run format` fixes it)       |
+| `npm run lint`           | ESLint with typescript-eslint                         |
+| `npm run typecheck`      | `wrangler types`, then `tsc --noEmit` (src and tests) |
+| `npm test`               | Vitest inside workerd: router, HTTP and schema tests  |
+| `npm run deploy:dry-run` | bundles and lists bindings, uploads nothing           |
+
+The tests run inside workerd, the Workers runtime, through
+`@cloudflare/vitest-plugin`. Before **each test**, `test/apply-migrations.ts`
+deletes all local test data and rebuilds the schema from `migrations/`, so every
+test starts from an empty database built exactly as production's is. The rate
+limiter stays a fake, passed in through `env`.
 
 ## Deploy
 
@@ -96,8 +123,9 @@ above. A push to `main` runs them again, deploys, then runs
 
 ## Version notes
 
-- **Vitest stays on 4.x** until `@cloudflare/vitest-pool-workers` (used from
-  C2) supports Vitest 5.
+- **Vitest is on 4.x.** `@cloudflare/vitest-plugin` (the new name of
+  `@cloudflare/vitest-pool-workers`) supports Vitest 4.1 and 5; upgrading to 5 is
+  a separate `chore:` change.
 - **TypeScript stays on 6.0** until `typescript-eslint` supports TypeScript 7.
 - **Prettier is pinned exactly:** a formatting change only ever comes from a
   commit that upgrades Prettier.
