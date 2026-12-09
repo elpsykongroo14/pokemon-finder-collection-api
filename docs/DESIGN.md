@@ -1,6 +1,8 @@
 # Collection API: design
 
-**Status:** Approved for implementation, 2026-11-29 (roadmap phase C0)
+**Status:** Approved for implementation, 2026-11-29 (roadmap phase C0).
+Updated 2026-12-09 after C2: the schema as built and measured (sections 4.3, 5,
+8, 9; history in section 10).
 **Owner:** Ali (`elpsykongroo14`)
 **Roadmap item:** R12 "Collection tracker"
 **Repository:** `pokemon-finder-collection-api` (this repo)
@@ -76,8 +78,8 @@ Pokémon TCG API                D1 database (SQLite)
 - A separate Worker, in its own repository, with its own pipeline and its own
   Cloudflare token (decision D-C1). Code that is deployed on its own is
   versioned on its own.
-- Expected URL: `https://collection-api.tcg-proxy.workers.dev` (to confirm on
-  the first deploy).
+- URL: `https://collection-api.tcg-proxy.workers.dev` (confirmed on the first
+  deploy, C1).
 - Routing is a small hand-written router (D-C3).
 
 ### 4.2 Identity: capability token
@@ -96,27 +98,54 @@ Pokémon TCG API                D1 database (SQLite)
 - Accepted limits: a lost code means a lost collection (no recovery); anyone
   who obtains the code has full access. Settings must say so plainly.
 
-### 4.3 Data (rules here; the exact schema is derived in C2)
+### 4.3 Data (as built in C2: `migrations/0001_initial.sql`)
 
-- **Collections:** one per token. An internal random id (UUID v4, never shown
-  to users), the token hash (unique), creation and update times.
-- **Owned cards:** one row per (collection, card id). The database enforces
-  that a collection owns a card at most once (composite primary key). Quantity
-  is constrained to 1–99 by the database itself.
+Three tables, all `STRICT` (a value of the wrong type is an error, not silently
+stored). The two tables with a composite primary key are also `WITHOUT ROWID`:
+stored as one B-tree keyed by that primary key, so an insert writes one row
+instead of two (decision D-C14).
+
+- **`collections`:** one per token. `id INTEGER PRIMARY KEY` (assigned by
+  SQLite, never shown to users, decision D-C8), `token_hash` (unique, exactly 64
+  lowercase hex characters), `created_at`, `updated_at`.
+- **`owned_cards`:** one row per (collection, card id): the composite primary key
+  `(collection_id, card_id)` makes the database enforce that a collection owns a
+  card at most once. `collection_id` comes first because every query is "within
+  one collection", so a collection's cards are stored together. Quantity is
+  constrained to 1–99 by the database itself. Unmarking a card deletes its row
+  (there is no quantity 0).
 - **Set facts copied onto each owned card** (set id, set name, set total):
-  deliberate denormalisation. They are printed facts that never change, and
-  copying them lets per-set progress be one query, with no call to the TCG API.
-- **Pokémon on a card:** a separate many-to-many table, because one card can
-  show several Pokémon and one Pokémon appears on many cards. National Dex
-  numbers 1–1025, at most three per card.
-- **Deleting a collection deletes everything that belongs to it** (cascading
-  deletes).
-- **Indexes match the two real queries:** owned cards by set, owned cards by
-  Pokémon. No others, because every index adds written rows.
-- **Timestamps:** integer milliseconds since 1970, UTC.
+  deliberate denormalisation. They are printed facts that never change, copying
+  them makes per-set progress one query with no call to the TCG API, and, most
+  importantly, the data comes from the client: a shared `sets` table would let
+  one client change every user's totals. A copy per collection can only be wrong
+  for that collection. The summary takes `MAX(set_total)` per set.
+- **`owned_card_pokemon`:** many-to-many, one row per (owned card, National Dex
+  number). Its foreign key points at the owned card, so unmarking a card removes
+  its Pokémon rows. The database bounds dex numbers to 1–9999 (a constraint
+  forbids the impossible, not the unlikely: new Pokémon will be released); the
+  API checks the real range and "at most three per card".
+- **Deleting a collection deletes everything that belongs to it** (chained
+  `ON DELETE CASCADE`: collection, then owned cards, then their Pokémon rows).
+  D1 enforces foreign keys and they cannot be switched off.
+- **One secondary index:** `owned_card_pokemon_by_dex`, on
+  `(collection_id, dex_number)`, for "owned cards showing Pokémon N", which runs
+  on every Library view (5 rows read instead of 2,001 on a 2,000-card
+  collection). The query sorts by `p.card_id`: sorting by `c.card_id` makes the
+  planner walk the whole collection instead (2,004 rows read). A test checks
+  both query plans.
+- **No index by set.** It would halve the summary's reads but add a written row
+  to every new card, the most frequent and scarcest operation. Added later, if
+  the summary turns out to be read often (D-C12): an index is a safe,
+  additive migration.
+- **Timestamps:** integer milliseconds since 1970, UTC, from `Date.now()` in the
+  Worker, passed as parameters.
 - **The total number of cards for a Pokémon** (the "Y" in FR3) is not stored.
   The app already has it from the proxy. Each piece of data lives where it
   already exists.
+- **Migrations** are numbered SQL files in `migrations/`, applied in order and
+  recorded in each database's `d1_migrations` table. An applied migration is
+  never edited; a change is a new migration.
 
 ### 4.4 API (summary; full contract in `docs/API.md` and `src/contract.ts`, C4)
 
@@ -159,15 +188,19 @@ CORS is not security; the token is.
 
 When a daily D1 limit is reached, all queries fail until 00:00 UTC.
 
-**Estimate.** One "mark owned" for a single-Pokémon card writes about 5 to 7
-rows (two table rows, two index updates, the collection's update time, possibly
-hidden primary-key indexes). Planning value: **8 rows**, to be measured in C2
-from D1's reported `rows_written`.
+**Measured in C2** (D1's `rows_written` and `rows_read`): marking a
+single-Pokémon card owned writes **4 rows**: the owned card 1, its Pokémon row 1,
+the dex index 1, the collection's `updated_at` 1. (The C0 planning value was 8.)
 
-- Writes: 100,000 ÷ 8 ≈ 12,500 cards marked per day for the whole app. Marking
-  a 300-card binder costs about 2,400 rows (2.4 % of the day).
-- Reads: a per-set summary scans one collection's rows; a 5,000-card
-  collection costs about 5,000 rows read per summary.
+- Writes: 100,000 ÷ 4 = about **25,000 cards marked per day** for the whole app.
+  Marking a 300-card binder costs about 1,200 rows (1.2 % of the day).
+- Owned cards for one Pokémon: about 5 rows read, whatever the collection's size.
+- Per-set summary: about 2 rows read per owned card (the rows, then the
+  grouping); 4,000 for a 2,000-card collection.
+- Quota check by `COUNT(*)`: 1 row read per owned card, on every new card. Open
+  question for C4 (D-C9): a counter column would make it 1 row.
+- Deleting a collection: about 2 rows written per owned card (cascades
+  included); 4,000 for a 2,000-card collection.
 - Requests: each API call can cost two Worker requests (preflight plus the call)
   unless preflights are cached. The proxy's current usage is still to be measured.
 
@@ -205,8 +238,9 @@ reconsider one Durable Object per collection.
 
 ## 8. Open questions
 
-- Does D1 count writes to hidden primary-key indexes? Measure in C2.
-- Quota of distinct cards per collection (D-C9, with the C2 measurement).
+- Quota of distinct cards per collection, and how to check it: `COUNT(*)` on
+  every new card, or a counter column (D-C9, C4).
+- Preflight cost of per-URL routes (Q4, C4).
 - Retention of abandoned collections (D-C10, C5).
 - Staging environment (D-C11, C6).
 - Where per-set progress appears in the UI (D-C12, C8).
@@ -214,13 +248,23 @@ reconsider one Durable Object per collection.
 
 ## 9. Decisions
 
-| ID   | Decision               | Answer                                       |
-| ---- | ---------------------- | -------------------------------------------- |
-| D-C1 | Where the API lives    | New Worker, new repository                   |
-| D-C2 | Language               | TypeScript                                   |
-| D-C3 | Routing                | Hand-written router; revisit past ~15 routes |
-| D-C4 | Identity               | Capability token, hash stored at rest        |
-| D-C5 | Plan                   | Workers Free                                 |
-| Q1   | Quantity               | Kept: 1–99, in the API and the UI            |
-| Q2   | Variants and condition | Non-goal                                     |
-| Q3   | Per-set total          | The set's `total` (secret rares included)    |
+| ID    | Decision               | Answer                                                               |
+| ----- | ---------------------- | -------------------------------------------------------------------- |
+| D-C1  | Where the API lives    | New Worker, new repository                                           |
+| D-C2  | Language               | TypeScript                                                           |
+| D-C3  | Routing                | Hand-written router; revisit past ~15 routes                         |
+| D-C4  | Identity               | Capability token, hash stored at rest                                |
+| D-C5  | Plan                   | Workers Free                                                         |
+| Q1    | Quantity               | Kept: 1–99, in the API and the UI                                    |
+| Q2    | Variants and condition | Non-goal                                                             |
+| Q3    | Per-set total          | The set's `total` (secret rares included)                            |
+| D-C8  | Ids and timestamps     | `INTEGER PRIMARY KEY` (no `AUTOINCREMENT`); integer ms UTC           |
+| D-C13 | CI deploy token        | Worker created by hand; token has Workers Editor on this Worker only |
+| D-C14 | Types and table layout | `STRICT` tables; `WITHOUT ROWID` for composite keys                  |
+
+## 10. History
+
+| Date       | Change                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-29 | Approved (C0).                                                                                                                                                                                                                                                                                                                                                            |
+| 2026-12-09 | C2: section 4.3 rewritten for the schema as built (integer ids instead of UUIDs, `STRICT` and `WITHOUT ROWID`, dex bound 1–9999 instead of 1–1025, no index by set). Section 5 estimate replaced by measurements (4 rows per mark instead of 8). D1 counts writes to hidden primary-key indexes: answered, removed from section 8. Decisions D-C8, D-C13 and D-C14 added. |
