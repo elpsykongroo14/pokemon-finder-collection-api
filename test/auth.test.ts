@@ -1,20 +1,37 @@
-//unit tests for sec/auth.ts: making and hashing collection tokens.
+//unit tests for src/auth.ts: making, hashing, reading and resolving tokens.
 //
-//these functions have no http and no database, so theyre tested directly.
-//one test does touch the database: it checks that the hash we produce is the
-//exact shape the schema's check collections.token_hash accepts
+//most of these functions are pure, so they are tested directly. the tests
+//that touch the database use the real local D1, empty and freshly migrated
+//before every test (test/apply-migrations.ts).
 
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TOKEN_PATTERN,
   TOKEN_PREFIX,
+  authenticate,
   generateToken,
   hashToken,
+  parseBearer,
 } from "../src/auth";
 
+//a fixed, well-formed token: the one the 0xfb test builds
+const TOKEN = "pfc_" + "-_v7".repeat(10) + "-_s";
+
+//stores a collection whose token is `token`, the way creation will (Part 3):
+//only the hash goes into the database. returns the new collection's id.
+async function storeCollection(token: string): Promise<number> {
+  const row = await env.DB.prepare(
+    "INSERT INTO collections (token_hash, created_at, updated_at) VALUES (?, 1, 1) RETURNING id",
+  )
+    .bind(await hashToken(token))
+    .first<{ id: number }>();
+  if (row === null) throw new Error("INSERT ... RETURNING returned no row");
+  return row.id;
+}
+
 afterEach(() => {
-  vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("generateToken", () => {
@@ -109,5 +126,109 @@ describe("hashToken", () => {
       .first<{ token_hash: string }>();
 
     expect(row?.token_hash).toBe(hash);
+  });
+});
+
+describe("parseBearer", () => {
+  it.each([
+    ["an absent header", null],
+    ["an empty header", ""],
+  ])("treats %s as missing credentials", (_label, header) => {
+    expect(parseBearer(header)).toEqual({ kind: "missing" });
+  });
+
+  it.each([
+    ["the scheme as written in the RFC", `Bearer ${TOKEN}`],
+    ["a lowercase scheme", `bearer ${TOKEN}`],
+    ["an uppercase scheme", `BEARER ${TOKEN}`],
+    ["several spaces after the scheme", `Bearer   ${TOKEN}`],
+  ])("accepts %s", (_label, header) => {
+    expect(parseBearer(header)).toEqual({ kind: "token", token: TOKEN });
+  });
+
+  it.each([
+    ["a token without a scheme", TOKEN],
+    ["another scheme", `Basic ${TOKEN}`],
+    ["a scheme with no credentials", "Bearer"],
+    ["a scheme and a space only", "Bearer "],
+    ["a tab instead of a space", `Bearer\t${TOKEN}`],
+    ["no space at all", `Bearer${TOKEN}`],
+    ["a token with the wrong prefix", `Bearer ghp_${TOKEN.slice(4)}`],
+    ["a token with an uppercase prefix", `Bearer PFC_${TOKEN.slice(4)}`],
+    ["a token one character short", `Bearer ${TOKEN.slice(0, -1)}`],
+    ["a token one character long", `Bearer ${TOKEN}A`],
+    [
+      "a token with a standard base64 character",
+      `Bearer ${TOKEN.slice(0, -1)}+`,
+    ],
+    ["two joined Authorization headers", `Bearer ${TOKEN}, Bearer ${TOKEN}`],
+    ["something after the token", `Bearer ${TOKEN} extra`],
+    ["a very long header", `Bearer ${"a".repeat(100_000)}`],
+  ])("refuses %s as malformed", (_label, header) => {
+    expect(parseBearer(header)).toEqual({ kind: "malformed" });
+  });
+});
+
+describe("authenticate", () => {
+  it("resolves a stored token to its collection's id", async () => {
+    const id = await storeCollection(TOKEN);
+
+    expect(await authenticate(`Bearer ${TOKEN}`, env.DB)).toEqual({
+      kind: "authenticated",
+      collectionId: id,
+    });
+  });
+
+  it("tells two collections apart by their tokens", async () => {
+    const otherToken = generateToken();
+    const first = await storeCollection(TOKEN);
+    const second = await storeCollection(otherToken);
+
+    expect(await authenticate(`Bearer ${otherToken}`, env.DB)).toEqual({
+      kind: "authenticated",
+      collectionId: second,
+    });
+    expect(second).not.toBe(first);
+  });
+
+  it("answers missing when no credentials were offered", async () => {
+    expect(await authenticate(null, env.DB)).toEqual({ kind: "missing" });
+  });
+
+  it("answers invalid for a well-formed token that matches no collection", async () => {
+    await storeCollection(TOKEN);
+
+    expect(await authenticate(`Bearer ${generateToken()}`, env.DB)).toEqual({
+      kind: "invalid",
+    });
+  });
+
+  it("answers invalid, the same way, for a malformed token", async () => {
+    expect(await authenticate("Bearer nope", env.DB)).toEqual({
+      kind: "invalid",
+    });
+  });
+
+  it("never finds a collection from its stored hash used as a token", async () => {
+    //someone who has a copy of the database holds hashes, not tokens
+    await storeCollection(TOKEN);
+    const hash = await hashToken(TOKEN);
+
+    expect(await authenticate(`Bearer ${hash}`, env.DB)).toEqual({
+      kind: "invalid",
+    });
+  });
+
+  it("refuses a malformed token without hashing it or reading the database", async () => {
+    //a database that fails the test if it is used at all
+    const prepare = vi.fn(() => {
+      throw new Error("the database must not be queried");
+    });
+    const db = { prepare } as unknown as D1Database;
+    const digest = vi.spyOn(crypto.subtle, "digest");
+
+    expect(await authenticate("Bearer nope", db)).toEqual({ kind: "invalid" });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(digest).not.toHaveBeenCalled();
   });
 });
