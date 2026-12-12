@@ -9,39 +9,31 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
   FIND_COLLECTION_BY_TOKEN_HASH,
+  INSERT_COLLECTION,
   findCollectionIdByTokenHash,
+  insertCollection,
 } from "../src/store";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
 
-async function insertCollection(tokenHash: string): Promise<number> {
-  const row = await env.DB.prepare(
-    "INSERT INTO collections (token_hash, created_at, updated_at) VALUES (?, 1, 1) RETURNING id",
-  )
-    .bind(tokenHash)
-    .first<{ id: number }>();
-  if (row === null) throw new Error("INSERT ... RETURNING returned no row");
-  return row.id;
-}
-
 describe("findCollectionIdByTokenHash", () => {
   it("returns the id of the collection with that hash", async () => {
-    await insertCollection(HASH_A);
-    const id = await insertCollection(HASH_B);
+    await insertCollection(env.DB, HASH_A, 1);
+    const id = await insertCollection(env.DB, HASH_B, 1);
 
     expect(await findCollectionIdByTokenHash(env.DB, HASH_B)).toBe(id);
   });
 
   it("returns null when no collection has that hash", async () => {
-    await insertCollection(HASH_A);
+    await insertCollection(env.DB, HASH_A, 1);
 
     expect(await findCollectionIdByTokenHash(env.DB, HASH_B)).toBeNull();
   });
 
   it("treats the hash as a value, never as SQL", async () => {
     //if the hash were pasted into the SQL text, this would match every row
-    await insertCollection(HASH_A);
+    await insertCollection(env.DB, HASH_A, 1);
 
     expect(await findCollectionIdByTokenHash(env.DB, "' OR '1'='1")).toBeNull();
   });
@@ -60,13 +52,54 @@ describe("findCollectionIdByTokenHash", () => {
 
   it("reads one row, however many collections exist", async () => {
     for (let i = 0; i < 200; i++) {
-      await insertCollection(i.toString(16).padStart(64, "0"));
+      await insertCollection(env.DB, i.toString(16).padStart(64, "0"), 1);
     }
 
     const { meta } = await env.DB.prepare(FIND_COLLECTION_BY_TOKEN_HASH)
       .bind((150).toString(16).padStart(64, "0"))
       .run();
 
+    expect(meta.rows_read).toBe(1);
+  });
+});
+
+describe("insertCollection", () => {
+  it("stores the hash and the time, and returns the new row's id", async () => {
+    const id = await insertCollection(env.DB, HASH_A, 1_765_000_000_000);
+
+    const row = await env.DB.prepare(
+      "SELECT token_hash, created_at, updated_at FROM collections WHERE id = ?",
+    )
+      .bind(id)
+      .first();
+    expect(row).toEqual({
+      token_hash: HASH_A,
+      created_at: 1_765_000_000_000,
+      updated_at: 1_765_000_000_000,
+    });
+  });
+
+  it("returns a different id for each collection", async () => {
+    const first = await insertCollection(env.DB, HASH_A, 1);
+    const second = await insertCollection(env.DB, HASH_B, 1);
+
+    expect(second).not.toBe(first);
+  });
+
+  it("refuses a hash that is already stored (UNIQUE), so two collections can never share a token", async () => {
+    await insertCollection(env.DB, HASH_A, 1);
+
+    await expect(insertCollection(env.DB, HASH_A, 1)).rejects.toThrow(
+      /UNIQUE constraint failed: collections\.token_hash/,
+    );
+  });
+
+  it("costs 2 rows written (row + UNIQUE index entry) and 1 row read", async () => {
+    const { meta } = await env.DB.prepare(INSERT_COLLECTION)
+      .bind(HASH_A, 1, 1)
+      .run();
+
+    expect(meta.rows_written).toBe(2);
     expect(meta.rows_read).toBe(1);
   });
 });
