@@ -1,69 +1,14 @@
-//tests for the whole worker through its HTTP contract: a request in
-//a request out, exactly what the runtime does in production.
+//tests for the whole worker through its HTTP contract: a request in, a
+//response out, exactly what the runtime does in production. this file covers
+//what every route shares (CORS, routing, the global rate limit, crashes);
+//each route's own behaviour has its own file (collections.test.ts...).
 //
 //these tests run inside workerd, the Workers runtime (vitest.config.ts). the
-//database is real: a local D1 rebuilt from the migrations before each test
-//(test/apply-migrations.ts). the rate limiter stays a fake, handed in through
-//'env', so each test decides what it answers and can see how it was called.
+//fake env and requests come from test/helpers.ts.
 
-import { env as testEnv } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-
-const ALLOWED = "https://pokemon-finder-react-b8o.pages.dev";
-const IP = "203.0.113.7"; //an address for documentation: never a real client
-
-//the worker's fetch expects an incoming request:  one that arrived from the
-//internet, on which cloudflare has set `request.cf` (data center, country...)
-//a plain `new request()` has the type of an outgoing request. this is the
-//same constructor at runtime, typed as an incoming request
-const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
-
-interface FakeEnvOptions {
-  allowed?: boolean; //what the fake limiter answers
-  limiterThrows?: boolean; //simulate an outage of the binding
-}
-
-function makeEnv({
-  allowed = true,
-  limiterThrows = false,
-}: FakeEnvOptions = {}) {
-  const limit = vi.fn(async () => {
-    if (limiterThrows) throw new Error("rate limiter is down: secret-detail");
-    return { success: allowed };
-  });
-  //`satisfies Env`: if the real Env gains a binding (a database),
-  //this line stops compling until the fake one too
-  const env = {
-    API_RATE_LIMITER: { limit },
-    DB: testEnv.DB,
-  } satisfies Env;
-  return { env, limit };
-}
-
-interface RequestOptions {
-  method?: string;
-  path?: string;
-  origin?: string | null;
-  ip?: string | null;
-  headers?: Record<string, string>;
-}
-
-function makeRequest({
-  method = "GET",
-  path = "/v1/health",
-  origin = ALLOWED,
-  ip = IP,
-  headers = {},
-}: RequestOptions = {}): Request<unknown, IncomingRequestCfProperties> {
-  const all: Record<string, string> = { ...headers };
-  if (origin !== null) all.Origin = origin;
-  if (ip !== null) all["CF-Connecting-IP"] = ip;
-  return new IncomingRequest(`https://collection-api.test${path}`, {
-    method,
-    headers: all,
-  });
-}
+import { ALLOWED, IP, makeEnv, makeRequest } from "./helpers";
 
 afterEach(() => {
   vi.resetAllMocks();

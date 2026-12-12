@@ -27,3 +27,29 @@ export async function findCollectionIdByTokenHash(
     .first<{ id: number }>();
   return row?.id ?? null;
 }
+
+//a new collection row. "RETURNING id" hands back the id SQLite assigned in
+//the same statement: no second query, and no way to read another request's
+//row by mistake (as "SELECT MAX(id)" could, if two requests interleaved).
+//cost: 2 rows written (the row, and its entry in the UNIQUE index on
+//token_hash) and 1 row read (the uniqueness check in that index).
+export const INSERT_COLLECTION =
+  "INSERT INTO collections (token_hash, created_at, updated_at) VALUES (?, ?, ?) RETURNING id";
+
+//store a new collection whose token hashes to tokenHash; returns its id.
+//'now' is passed in (milliseconds since 1970, UTC), never read from the clock
+//here: the caller owns time so tests can fix it.
+export async function insertCollection(
+  db: D1Database,
+  tokenHash: string,
+  now: number,
+): Promise<number> {
+  const row = await db
+    .prepare(INSERT_COLLECTION)
+    .bind(tokenHash, now, now)
+    .first<{ id: number }>();
+  //an INSERT ...RETURNING that succeeded always returns its rows; a failed
+  //one throws instead. so null here would be a bug in D1 or in this code.
+  if (row === null) throw new Error("INSERT ... RETURNING returned no row");
+  return row.id;
+}
