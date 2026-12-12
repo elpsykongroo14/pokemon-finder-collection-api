@@ -4,14 +4,23 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-29",
 
-  // rate limiter: 60 requests per 60 s per key (the client IP, see src/index.ts).
-  // namespace_id must differ from the proxy's "1001": two Workers that use the
-  // same id share the same counters.
+  // rate limiters, both keyed by the client IP (see src/index.ts)
+  //namespace_id must be unique on the account: two limiters that share an id
+  //share their counters (the proxy uses "1001)
   "ratelimits": [
+    //every request: 60 per 60s
     {
       "name": "API_RATE_LIMITER",
       "namespace_id": "2001",
       "simple": { "limit": 60, "period": 60 },
+    },
+    //creating a collection (POST /v1/collections): 3 per 60 s. creation is
+    //the one write anyone can make without a token, and each costs 2 rows
+    //written, so it gets its own, much tighter lmit
+    {
+      "name": "CREATE_RATE_LIMITER",
+      "namespace_id": "2002",
+      "simple": { "limit": 3, "period": 60 },
     },
   ],
 
