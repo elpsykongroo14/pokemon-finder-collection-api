@@ -1,7 +1,7 @@
 //the route table: every URL this API answers, in one place.
 
-import { generateToken, hashToken } from "./auth";
-import { error, json } from "./https";
+import { authenticate, generateToken, hashToken } from "./auth";
+import { error, json, noContent, unauthorized } from "./https";
 import type { Route } from "./router";
 import { insertCollection } from "./store";
 
@@ -15,6 +15,45 @@ export interface HandlerContext {
 }
 
 export type Handler = (context: HandlerContext) => Promise<Response>;
+
+//what a protected handler receives: everything above, plus the id of the
+//collection the request's token opens. a protected handler cannot run
+//without one, so it never has to check: the type says it is there
+export interface CollectionContext extends HandlerContext {
+  colletionId: number;
+}
+
+export type CollectionHandler = (
+  context: CollectionContext,
+) => Promise<Response>;
+
+//every route states who may call it. there is no default: an entry without
+//'access' does not compile, so forgetting to decide is impossible
+//"public": anyone; the handler gets no collection.
+//"collection": a valid collection token is required; the handler gets its id
+export type RouteDefinitions =
+  | { method: string; path: string; access: "public"; handler: Handler }
+  | {
+      method: string;
+      path: string;
+      access: "collection";
+      handler: CollectionHandler;
+    };
+
+//authentication as a wrapper around a handler (what frameworks call
+//"middleware"): the returned handler checks the token first, and calls the
+//real one only with a collection  id in hand. so the check is written once,
+//and a protected handler cannot be reached around it
+function requireCollection(handler: CollectionHandler): Handler {
+  return async (context) => {
+    const auth = await authenticate(
+      context.request.headers.get("Authorization"),
+      context.env.DB,
+    );
+    if (auth.kind !== "authenticated") return unauthorized(auth.kind);
+    return handler({ ...context, colletionId: auth.collectionId });
+  };
+}
 
 //liveness: "the worker is running and answering". it deliberately touches
 //nothing else (no rate limit state, no database), so a failure here can
@@ -54,7 +93,37 @@ async function createCollection({
   return json(201, { token });
 }
 
-export const routes: readonly Route<Handler>[] = [
-  { method: "GET", path: "/v1/health", handler: health },
-  { method: "POST", path: "/v1/collections", handler: createCollection },
+//GET /v1/collection: "does this token open a collection?" 204 if it does,
+//401 if not. requireCollection already did all the work, so there is
+//nothing left to do here. the app uses it to check a collection code pasted
+//from another device before switching to it, at the cost of one row read.
+async function checkCollection(): Promise<Response> {
+  return noContent();
+}
+
+export const routeDefinitions: readonly RouteDefinitions[] = [
+  { method: "GET", path: "/v1/health", access: "public", handler: health },
+  {
+    method: "POST",
+    path: "/v1/collections",
+    access: "public",
+    handler: createCollection,
+  },
+  {
+    method: "GET",
+    path: "/v1/collection",
+    access: "collection",
+    handler: checkCollection,
+  },
 ];
+
+export const routes: readonly Route<Handler>[] = routeDefinitions.map(
+  (definition): Route<Handler> => ({
+    method: definition.method,
+    path: definition.path,
+    handler:
+      definition.access === "public"
+        ? definition.handler
+        : requireCollection(definition.handler),
+  }),
+);
