@@ -53,3 +53,26 @@ migrations before every test. A test on the query plan caught that
 ORDER BY c.card_id made the dex query read the whole collection (2,004 rows);
 ORDER BY p.card_id reads 5. Both return the same rows, so only the plan test
 could see it.
+
+12-12-2026: collection tokens
+
+The collection API now knows whose collection a request is about, without
+accounts. POST /v1/collections makes a token from 32 random bytes
+(crypto.getRandomValues, never Math.random, which is predictable), shows it
+as pfc_ plus 43 base64url characters, and returns it exactly once.
+
+The database stores only the SHA-256 of the token. A fast hash is right here
+because 256 random bits cannot be guessed, unlike a password, and there is no
+salt because the lookup needs the same hash every time: one read in the UNIQUE
+index. A copy of the database contains nothing that opens a collection.
+
+Every route now says whether it is public or needs a collection. Protected
+handlers are wrapped so they only run with a collection id, and TypeScript
+refuses to route one unwrapped. A test walks the route table and expects a 401
+from every route that is not on a short public list, so a new route cannot
+forget authentication. Malformed and unknown tokens get the same 401, and no
+route can answer 403, because a client can only name its own collection.
+
+Creating a collection is the only write without a token and costs 2 rows, so
+it has its own limit: 3 a minute per IP. Without it, one script could spend
+the whole day's writes in a few hours.

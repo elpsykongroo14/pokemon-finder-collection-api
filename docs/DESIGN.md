@@ -1,8 +1,8 @@
 # Collection API: design
 
 **Status:** Approved for implementation, 2026-11-29 (roadmap phase C0).
-Updated 2026-12-09 after C2: the schema as built and measured (sections 4.3, 5,
-8, 9; history in section 10).
+Updated 2026-12-09 after C2 (the schema as built and measured) and 2026-12-12
+after C3 (identity as built); history in section 10.
 **Owner:** Ali (`elpsykongroo14`)
 **Roadmap item:** R12 "Collection tracker"
 **Repository:** `pokemon-finder-collection-api` (this repo)
@@ -93,6 +93,15 @@ Pokémon TCG API                D1 database (SQLite)
   the collection: the token is both identity and permission.
 - An unknown or missing token gets `401`, without revealing whether a
   collection ever existed.
+- _(As built in C3.)_ Token: `pfc_` + 43 base64url characters (32 bytes from
+  `crypto.getRandomValues`). Stored: SHA-256 of the whole token, 64 lowercase
+  hex characters; no salt, because the lookup needs the same hash every time
+  (one read in the `UNIQUE` index); a fast hash is enough for a 256-bit random
+  secret, unlike a password. Every route states its access (`public` or
+  `collection`); protected handlers are wrapped so they only run with a
+  collection id. `GET /v1/collection` answers `204` for a valid token, so the
+  app can check a pasted code before using it. Creation has its own rate limit,
+  3 per 60 s per IP (D-C15).
 - The token is shown in Settings as the "collection code", to copy to another
   device.
 - Accepted limits: a lost code means a lost collection (no recovery); anyone
@@ -152,15 +161,16 @@ instead of two (decision D-C14).
 All routes under `/v1`, JSON bodies, one error format:
 `{ "error": { "code": "...", "message": "..." } }`.
 
-| Route                                  | Purpose                                    |
-| -------------------------------------- | ------------------------------------------ |
-| `GET /v1/health`                       | Liveness check for smoke tests             |
-| `POST /v1/collections`                 | Create a collection; return the token once |
-| `GET /v1/collection/cards?dex=N`       | Owned cards showing Pokémon N              |
-| `GET /v1/collection/summary`           | Totals and per-set progress                |
-| `PUT /v1/collection/cards/{cardId}`    | Mark owned or change quantity (idempotent) |
-| `DELETE /v1/collection/cards/{cardId}` | Unmark (idempotent)                        |
-| `DELETE /v1/collection`                | Delete the whole collection and its token  |
+| Route                                  | Purpose                                     |
+| -------------------------------------- | ------------------------------------------- |
+| `GET /v1/health`                       | Liveness check for smoke tests              |
+| `POST /v1/collections`                 | Create a collection; return the token once  |
+| `GET /v1/collection`                   | Check a token: `204` or `401` (added in C3) |
+| `GET /v1/collection/cards?dex=N`       | Owned cards showing Pokémon N               |
+| `GET /v1/collection/summary`           | Totals and per-set progress                 |
+| `PUT /v1/collection/cards/{cardId}`    | Mark owned or change quantity (idempotent)  |
+| `DELETE /v1/collection/cards/{cardId}` | Unmark (idempotent)                         |
+| `DELETE /v1/collection`                | Delete the whole collection and its token   |
 
 Writes are per card, so two devices only conflict when they change the same
 card at the same moment (the last write wins).
@@ -169,8 +179,10 @@ card at the same moment (the last write wins).
 
 Same allowlist as the proxy (the app's Pages hosts by pattern, `localhost:5173`,
 `localhost:4173`), extended to `PUT`, `DELETE` and the `Authorization` header.
-Every call is preceded by a preflight, so `Access-Control-Max-Age` is set to
-cache preflights. No cookies, so `Access-Control-Allow-Credentials` stays off.
+Every call with a token is preceded by a preflight, so
+`Access-Control-Max-Age` is set to cache preflights. The bare
+`POST /v1/collections` (no body, no token) is a "simple request" and is sent
+without one. No cookies, so `Access-Control-Allow-Credentials` stays off.
 CORS is not security; the token is.
 
 ## 5. Budget (Workers Free plan, figures checked 2026-11-28)
@@ -201,6 +213,10 @@ the dex index 1, the collection's `updated_at` 1. (The C0 planning value was 8.)
   question for C4 (D-C9): a counter column would make it 1 row.
 - Deleting a collection: about 2 rows written per owned card (cascades
   included); 4,000 for a 2,000-card collection.
+- _(Measured in C3.)_ Creating a collection: 2 rows written (the row and its
+  `UNIQUE` index entry), 1 read. Authenticating any request: 1 row read. With
+  the creation limit of 3 per 60 s, one IP can spend at most 8,640 written rows
+  a day on creation (about 9 % of the budget).
 - Requests: each API call can cost two Worker requests (preflight plus the call)
   unless preflights are cached. The proxy's current usage is still to be measured.
 
@@ -226,15 +242,15 @@ reconsider one Durable Object per collection.
 
 ## 7. Risks and mitigations
 
-| Risk                                                   | Mitigation                                                                                                                              |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| A user loses their code and their collection           | Clear warning in Settings; easy copy button; no promise of recovery                                                                     |
-| A token is stolen (copied, or read by injected script) | XSS discipline (React escaping, no `dangerouslySetInnerHTML`); Content Security Policy considered in C3; user can delete the collection |
-| A script exhausts the daily budget                     | Rate limit on creation (per IP) and on writes (per collection), a quota per collection, body size limit (C5)                            |
-| A bad migration destroys data                          | Never edit an applied migration; expand and contract; staging first; Time Travel restore practised (C6)                                 |
-| A schema mistake found after launch                    | This review; constraint tests in C2; forward migrations only                                                                            |
-| Shared request budget with the proxy                   | Preflight caching; measure the proxy's usage; scheduled usage check (C9)                                                                |
-| Scope creep                                            | Non-goals in section 3                                                                                                                  |
+| Risk                                                   | Mitigation                                                                                                                                                             |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A user loses their code and their collection           | Clear warning in Settings; easy copy button; no promise of recovery                                                                                                    |
+| A token is stolen (copied, or read by injected script) | XSS discipline (React escaping, no `dangerouslySetInnerHTML`); Content Security Policy for the React app planned in C7 (decided in C3); user can delete the collection |
+| A script exhausts the daily budget                     | Rate limit on creation (per IP) and on writes (per collection), a quota per collection, body size limit (C5)                                                           |
+| A bad migration destroys data                          | Never edit an applied migration; expand and contract; staging first; Time Travel restore practised (C6)                                                                |
+| A schema mistake found after launch                    | This review; constraint tests in C2; forward migrations only                                                                                                           |
+| Shared request budget with the proxy                   | Preflight caching; measure the proxy's usage; scheduled usage check (C9)                                                                                               |
+| Scope creep                                            | Non-goals in section 3                                                                                                                                                 |
 
 ## 8. Open questions
 
@@ -261,6 +277,7 @@ reconsider one Durable Object per collection.
 | D-C8  | Ids and timestamps     | `INTEGER PRIMARY KEY` (no `AUTOINCREMENT`); integer ms UTC           |
 | D-C13 | CI deploy token        | Worker created by hand; token has Workers Editor on this Worker only |
 | D-C14 | Types and table layout | `STRICT` tables; `WITHOUT ROWID` for composite keys                  |
+| D-C15 | Creation rate limit    | 3 per 60 s per IP, on top of the global 60 per 60 s                  |
 
 ## 10. History
 
@@ -268,3 +285,4 @@ reconsider one Durable Object per collection.
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 2026-11-29 | Approved (C0).                                                                                                                                                                                                                                                                                                                                                            |
 | 2026-12-09 | C2: section 4.3 rewritten for the schema as built (integer ids instead of UUIDs, `STRICT` and `WITHOUT ROWID`, dex bound 1–9999 instead of 1–1025, no index by set). Section 5 estimate replaced by measurements (4 rows per mark instead of 8). D1 counts writes to hidden primary-key indexes: answered, removed from section 8. Decisions D-C8, D-C13 and D-C14 added. |
+| 2026-12-12 | C3: identity as built (section 4.2); `GET /v1/collection` added to section 4.4 as the token check the app needs to import a code; creation and authentication costs measured (section 5); D-C15 added.                                                                                                                                                                    |
