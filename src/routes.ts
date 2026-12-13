@@ -20,7 +20,7 @@ export type Handler = (context: HandlerContext) => Promise<Response>;
 //collection the request's token opens. a protected handler cannot run
 //without one, so it never has to check: the type says it is there
 export interface CollectionContext extends HandlerContext {
-  colletionId: number;
+  collectionId: number;
 }
 
 export type CollectionHandler = (
@@ -51,7 +51,7 @@ function requireCollection(handler: CollectionHandler): Handler {
       context.env.DB,
     );
     if (auth.kind !== "authenticated") return unauthorized(auth.kind);
-    return handler({ ...context, colletionId: auth.collectionId });
+    return handler({ ...context, collectionId: auth.collectionId });
   };
 }
 
