@@ -1,6 +1,6 @@
 # One pipeline for the collection API.
 #
-#   pull request ──► check (format, lint, typecheck, tests, dry-run deploy)
+#   pull request ──► check (format, lint, typecheck, tests, migrations, dry-run deploy)
 #   push to main ──► check ──► deploy ──► smoke test production
 #
 # Nothing reaches production without passing `check` on the same commit.
@@ -44,6 +44,17 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+      # the tests apply migrations statement by statement (the Vitest plugin
+      # splits each file into statements). `wrangler d1 migrations apply`
+      # sends each file as ONE query, with its own INSERT INTO d1_migrations
+      # appended, exactly as it does against the remote database. this step
+      # runs that real path on a fresh local D1 (a CI checkout has no
+      # .wrangler state), so a migration Wrangler cannot apply fails here,
+      # on the pull request, and never first in production.
+      # (2026-12-18: 0002 without its final ";" passed every test, then failed
+      # remotely with 'near "INSERT": syntax error')
+      - name: Apply migrations as Wrangler does (fresh local D1)
+        run: npx wrangler d1 migrations apply collection-api --local
       - name: Deploy dry run (bundles and lists bindings, uploads nothing)
         run: npm run deploy:dry-run
 
