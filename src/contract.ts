@@ -1,10 +1,10 @@
-//the contract betwen collection-api and its client: every request and
+//the contract between collection-api and its clients: every request and
 //response body, and every error code, of API version 1.
 //
 //contract version: 1
 //
 //types only, no runtime code: the React app keeps a copy of this file
-//with a note saying which commit it was copied from, so the
+//(decision D-C7), with a note saying which commit it was copied from, so the
 //copy must never be able to carry behaviour (or a bug) into the app.
 //
 //the rule within /v1: changes are additive only. a new route, a new optional
@@ -17,21 +17,21 @@
 //in docs/API.md; they are values, not types, so they do not live here.
 
 //every error code this API can send, in the one error format below. a union
-//of every string literals: a typo is a type error, and the client can switch on the
+//of string literals: a typo is a type error, and the client can switch on the
 //full list.
 export type ErrorCode =
-  //routing and the platform:
+  //routing and the platform
   | "not_found" //404: no such route
   | "method_not_allowed" //405: the route exists, not with this method
-  | "rate_limited" //429: too many requests; see retry-after
+  | "rate_limited" //429: too many requests; see Retry-After
   | "internal_error" //500: a bug or an outage on our side
   //identity
-  | "unauthorized" //401: no valid collection token.
-  //reading the request body:
+  | "unauthorized" //401: no valid collection token
+  //reading the request body
   | "unsupported_media_type" //415: the body is not sent as application/json
   | "payload_too_large" //413: the body is larger than the API accepts
-  | "invalid_json" //400: the body is not valid UTF-8 JSON.
-  //validating what was sent:
+  | "invalid_json" //400: the body is not valid UTF-8 JSON
+  //validating what was sent
   | "invalid_body" //400: the body is not a JSON object
   | "invalid_card_id" //400: the card id in the URL is not a TCG card id
   | "invalid_quantity" //400: quantity is not an integer from 1 to 99
@@ -41,11 +41,11 @@ export type ErrorCode =
   //the collection's state
   | "quota_exceeded"; //409: the collection owns the most cards allowed
 
-//the body of every error respone, whatever the status
+//the body of every error response, whatever the status
 export interface ErrorResponse {
   error: {
     code: ErrorCode;
-    message: string; //for humans and logs; clients decide on `code`;
+    message: string; //for humans and logs; clients decide on `code`
   };
 }
 
@@ -56,18 +56,18 @@ export interface HealthResponse {
 
 //POST /v1/collections (no body) -> 201
 //the only response that ever contains the token
-export interface createCollectionResponse {
+export interface CreateCollectionResponse {
   token: string; //"pfc_" + 43 base64url characters
 }
 
 //GET /v1/collection -> 204, no body (the token is valid), or 401
 
 //PUT /v1/collection/cards/{cardId}: mark a card owned, or replace what is
-//stored about it, the body is the car's full desired state, never a change
+//stored about it. the body is the card's full desired state, never a change
 //("quantity is 2", not "add one"), so sending it twice is harmless.
 export interface PutCardRequest {
   quantity: number; //integer, 1-99
-  setId: string; //the TCF set id; must be the card id's part before the "-"
+  setId: string; //the TCG set id; must be the card id's part before the "-"
   setName: string; //the set's name, as the TCG API gives it
   setTotal: number; //the set's `total` (secret rares included), not printedTotal
   dexNumbers: number[]; //National Dex numbers shown on the card: 0 to 3, distinct
@@ -83,14 +83,16 @@ export interface OwnedCard {
   dexNumbers: number[]; //ascending
 }
 
-//PUT /v1/collection/cards/{cardId} -> 200
+//PUT /v1/collection/cards/{cardId} -> 201 when the card was not owned before
+//(this request created it), 200 when it was (this request replaced it).
+//409 quota_exceeded when a NEW card would pass the collection's quota.
 //wrapped in an object so fields can be added next to `card` later
 export interface PutCardResponse {
   card: OwnedCard;
 }
 
-//DELETE /v1/collection/card/{cardId} -> 204, no body
-//(also when the card was not owned: the request state is true)
+//DELETE /v1/collection/cards/{cardId} -> 204, no body
+//(also when the card was not owned: the requested state is true)
 
 //GET /v1/collection/cards?dex=N -> 200
 export interface OwnedCardQuantity {
