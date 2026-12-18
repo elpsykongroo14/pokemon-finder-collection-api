@@ -56,12 +56,7 @@ async function handle(
   }
 
   //4) the handler
-  return match.route.handler({
-    request,
-    env,
-    params: match.params,
-    clientIp,
-  });
+  return match.route.handler({ request, env, params: match.params, clientIp });
 }
 
 export default {
