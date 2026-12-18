@@ -1,6 +1,7 @@
 //the route table: every URL this API answers, in one place.
 
 import { authenticate, generateToken, hashToken } from "./auth";
+import { putOwnedCard } from "./cards";
 import { error, json, noContent, unauthorized } from "./https";
 import type { Route } from "./router";
 import { insertCollection } from "./store";
@@ -114,6 +115,12 @@ export const routeDefinitions: readonly RouteDefinitions[] = [
     path: "/v1/collection",
     access: "collection",
     handler: checkCollection,
+  },
+  {
+    method: "PUT",
+    path: "/v1/collection/cards/:cardId",
+    access: "collection",
+    handler: putOwnedCard,
   },
 ];
 
