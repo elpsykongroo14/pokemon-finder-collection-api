@@ -118,4 +118,6 @@ export interface SummaryResponse {
   sets: SetProgress[]; //ordered by setId
 }
 
-//DELETE /v1/collection -> 204, no body; the token stops working at once
+//DELETE /v1/collection -> 204, no body: the collection, its cards and its
+//token are deleted. the token stops working at once: any later request with
+//it (this one repeated included) answers 401.

@@ -2,6 +2,7 @@
 
 import { authenticate, generateToken, hashToken } from "./auth";
 import { deleteOwnedCard, listCardsByDex, putOwnedCard } from "./cards";
+import { deleteWholeCollection, getCollectionSummary } from "./collection";
 import { error, json, noContent, unauthorized } from "./https";
 import type { Route } from "./router";
 import { insertCollection } from "./store";
@@ -115,6 +116,18 @@ export const routeDefinitions: readonly RouteDefinitions[] = [
     path: "/v1/collection",
     access: "collection",
     handler: checkCollection,
+  },
+  {
+    method: "DELETE",
+    path: "/v1/collection",
+    access: "collection",
+    handler: deleteWholeCollection,
+  },
+  {
+    method: "GET",
+    path: "/v1/collection/summary",
+    access: "collection",
+    handler: getCollectionSummary,
   },
   {
     method: "PUT",
