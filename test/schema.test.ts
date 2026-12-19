@@ -7,19 +7,11 @@
 
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { OWNED_BY_DEX } from "../src/store";
 
 const NOW = 1_765_000_000_000; //a fixed time (ms, UTC): never the real clock
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
-
-//the query GET /v1/collection/cards?dex=N will run
-const OWNED_BY_DEX = `
-  SELECT c.card_id, c.quantity
-  FROM owned_card_pokemon AS p
-  JOIN owned_cards AS c
-    ON c.collection_id = p.collection_id AND c.card_id = p.card_id
-  WHERE p.collection_id = ? AND p.dex_number = ?
-  ORDER BY p.card_id`;
 
 async function createCollection(tokenHash: string = HASH_A): Promise<number> {
   const row = await env.DB.prepare(
@@ -195,10 +187,10 @@ describe("owned_card_pokemon", () => {
     const zekrom = await env.DB.prepare(OWNED_BY_DEX).bind(id, 644).all();
 
     expect(pikachu.results).toEqual([
-      { card_id: "base1-58", quantity: 2 },
-      { card_id: "sm9-33", quantity: 1 },
+      { cardId: "base1-58", quantity: 2 },
+      { cardId: "sm9-33", quantity: 1 },
     ]);
-    expect(zekrom.results).toEqual([{ card_id: "sm9-33", quantity: 1 }]);
+    expect(zekrom.results).toEqual([{ cardId: "sm9-33", quantity: 1 }]);
   });
 });
 
@@ -245,6 +237,8 @@ describe("deleting", () => {
 
 //guard tests: the indexes exist for these queries. if a migration drops or
 //changes one, the query still works but silently reads every row instead.
+//OWNED_BY_DEX is the API's own statement, imported from src/store.ts, so the
+//guard checks the query that really runs.
 describe("query plans", () => {
   it("finds a collection by token hash through its UNIQUE index", async () => {
     expect(
