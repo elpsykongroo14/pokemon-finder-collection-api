@@ -7,6 +7,8 @@
 
 import { env as testEnv } from "cloudflare:workers";
 import { vi } from "vitest";
+import type { PutCardRequest } from "../src/contract";
+import worker from "../src/index";
 
 export const ALLOWED = "https://pokemon-finder-react-b8o.pages.dev";
 export const IP = "203.0.113.7"; //an address for documentation: never a real client
@@ -56,6 +58,7 @@ export interface RequestOptions {
   origin?: string | null;
   ip?: string | null;
   headers?: Record<string, string>;
+  body?: string | null; //sent as it is; null for no body
 }
 
 export function makeRequest({
@@ -64,6 +67,7 @@ export function makeRequest({
   origin = ALLOWED,
   ip = IP,
   headers = {},
+  body = null,
 }: RequestOptions = {}): Request<unknown, IncomingRequestCfProperties> {
   const all: Record<string, string> = { ...headers };
   if (origin !== null) all.Origin = origin;
@@ -71,5 +75,56 @@ export function makeRequest({
   return new IncomingRequest(`https://collection-api.test${path}`, {
     method,
     headers: all,
+    body,
+  });
+}
+
+//collections and cards, through the API
+
+//pikachu base set: a valid PUT body for the card "base1-58"
+export const PIKACHU: PutCardRequest = {
+  quantity: 1,
+  setId: "base1",
+  setName: "Base",
+  setTotal: 102,
+  dexNumbers: [25],
+};
+
+//creates a collection through the API and returns its token
+export async function createCollection(env: Env): Promise<string> {
+  const res = await worker.fetch(
+    makeRequest({ method: "POST", path: "/v1/collections" }),
+    env,
+  );
+  return ((await res.json()) as { token: string }).token;
+}
+
+//a request with the collection token, as the react app will send it
+export function authedRequest(
+  token: string,
+  method: string,
+  path: string,
+): Request<unknown, IncomingRequestCfProperties> {
+  return makeRequest({
+    method,
+    path,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+//PUT /v1/collection/cards/{cardPath}. 'body' is a value to send as JSON, or
+//a string to send as it is (to test broken JSON). 'cardPath' goes into the
+//URL as given, so a test can send it percent-encoded ("ex10-%3F")
+export function putCardRequest(
+  token: string,
+  cardPath: string,
+  body: unknown,
+  headers: Record<string, string> = { "Content-Type": "application/json" },
+): Request<unknown, IncomingRequestCfProperties> {
+  return makeRequest({
+    method: "PUT",
+    path: `/v1/collection/cards/${cardPath}`,
+    headers: { Authorization: `Bearer ${token}`, ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
   });
 }

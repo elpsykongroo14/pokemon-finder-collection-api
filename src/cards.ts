@@ -9,11 +9,15 @@
 //calls these with the id of the collection the token opens.
 
 import { readJsonBody } from "./body";
-import type { OwnedCard, PutCardResponse } from "./contract";
-import { error, json, unauthorized } from "./https";
+import type {
+  CardsByDexResponse,
+  OwnedCard,
+  PutCardResponse,
+} from "./contract";
+import { error, json, noContent, unauthorized } from "./https";
 import type { CollectionContext } from "./routes";
-import { getCardState, putCard } from "./store";
-import { validateCardId, validatePutCard } from "./validate";
+import { deleteCard, getCardState, listOwnedByDex, putCard } from "./store";
+import { validateCardId, validateDexQuery, validatePutCard } from "./validate";
 
 //the most distinct cards one collection may own. a value in
 //the code not a database CHECK: raising it is a deploy, not a migration
@@ -78,4 +82,39 @@ export async function putOwnedCard({
   return json(state.owned ? 200 : 201, {
     card: stored,
   } satisfies PutCardResponse);
+}
+
+//DELETE /v1/collection/cards/{cardId}: unmark a card. idempotent: the
+//requested state is "this card is not owned", so the answer is 204 wether
+//the card was owned or not, and repeating the request changes nothing.
+//no state is read first: there is no rule to check (unmarkung is always
+//allowed), and the batch itself only changes anything if the card exists.
+export async function deleteOwnedCard({
+  env,
+  params,
+  collectionId,
+}: CollectionContext): Promise<Response> {
+  //a malformed id cannot be owned, but a 400 tells a broken client so,
+  //where a 204 would hide its bug
+  const cardId = validateCardId(params.cardId ?? "");
+  if (!cardId.ok) return error(400, cardId.code, cardId.message);
+
+  await deleteCard(env.DB, collectionId, cardId.value, Date.now());
+  return noContent();
+}
+
+//GET /v1/collection/cards?dex=N: which cards showing Pokemon N this
+//collection owns, and how many of each. the app already knows every card of
+//that Pokemon (it loaded them from the TCG proxy); this answers only what it
+//cannot know: which of them are owned.
+export async function listCardsByDex({
+  request,
+  env,
+  collectionId,
+}: CollectionContext): Promise<Response> {
+  const dex = validateDexQuery(new URL(request.url));
+  if (!dex.ok) return error(400, dex.code, dex.message);
+
+  const cards = await listOwnedByDex(env.DB, collectionId, dex.value);
+  return json(200, { cards } satisfies CardsByDexResponse);
 }

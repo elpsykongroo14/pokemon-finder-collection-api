@@ -9,7 +9,7 @@
 //
 //functions take the D1Database, not the whole env: they need nothing else.
 
-import type { PutCardRequest } from "./contract";
+import type { OwnedCardQuantity, PutCardRequest } from "./contract";
 
 //one indexed read: the unique constraint on token_hash created an index
 //(sqlite_autoindex_collections_1) that holds token_hash and the rowid (id)
@@ -185,4 +185,79 @@ export async function putCard(
   now: number,
 ): Promise<void> {
   await db.batch(putCardStatements(db, collectionId, cardId, card, now));
+}
+
+//remove a card from the collection. two statements, one batch:
+//1) the collection's row: -1 and the time, but only if the card is owned.
+//   it runs first, while the car still exists. for a card that is not
+//   owned it matches no row, so unmarking twice writes nothing the second
+//   time. if the counter ever disagree with the cards and reached 0 with a
+//   left, check (card_count >= 0) would refuse this write: the drift
+//   would surface as an error instead of a negative count.
+export const TOUCH_COLLECTION_FOR_REMOVAL = `
+  UPDATE collections
+  SET card_count = card_count - 1,
+      updated_at = max(updated_at, ?3)
+  WHERE id = ?1
+    AND EXISTS (
+      SELECT 1 FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
+    )`;
+
+//2) the card. its pokemon rows go with it: owned_card_pokemon's foreign key
+//   is on delete cascade, so the database deletes them in the same statement.
+export const DELETE_OWNED_CARD = `
+  DELETE FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2`;
+
+export function deleteCardStatements(
+  db: D1Database,
+  collectionId: number,
+  cardId: string,
+  now: number,
+): D1PreparedStatement[] {
+  return [
+    db.prepare(TOUCH_COLLECTION_FOR_REMOVAL).bind(collectionId, cardId, now),
+    db.prepare(DELETE_OWNED_CARD).bind(collectionId, cardId),
+  ];
+}
+
+//unmark a card: the counter, the car and its pokemon change together or not
+//at all. unmarking a card that is not owned changes nothing
+export async function deleteCard(
+  db: D1Database,
+  collectionId: number,
+  cardId: string,
+  now: number,
+): Promise<void> {
+  await db.batch(deleteCardStatements(db, collectionId, cardId, now));
+}
+
+//GET /v1/collection/cards?dex=N: the owned cards that show Pokemon N, with
+//their quantities, in card id order. written in C2 (test/schema.test.ts) and
+//moved here, where the API runs it; the tests import it from here.
+//
+//the plan: the dex index finds this collection's rows for Pokemon N. a
+//WITHOUT ROWID table's index also holds the primary key, so those rows come
+//out sorted by card_id. then each card is found by its primary key.
+//ORDER BY p.card_id, NOT c.card_id (found in C2): both name the same value,
+//but only p.card_id is the order the index already gives; with c.card_id the
+//planner walks every owned card of the collection to avoid a sort.
+//"AS cardId" names the column as the contract does, so rows need no mapping.
+export const OWNED_BY_DEX = `
+  SELECT c.card_id AS cardId, c.quantity
+  FROM owned_card_pokemon AS p
+  JOIN owned_cards AS c
+    ON c.collection_id = p.collection_id AND c.card_id = p.card_id
+  WHERE p.collection_id = ?1 AND p.dex_number = ?2
+  ORDER BY p.card_id`;
+
+export async function listOwnedByDex(
+  db: D1Database,
+  collectionId: number,
+  dex: number,
+): Promise<OwnedCardQuantity[]> {
+  const { results } = await db
+    .prepare(OWNED_BY_DEX)
+    .bind(collectionId, dex)
+    .all<OwnedCardQuantity>();
+  return results;
 }

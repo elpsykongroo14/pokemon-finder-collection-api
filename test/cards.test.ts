@@ -7,51 +7,18 @@
 import { env as testEnv } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CARD_QUOTA, putOwnedCard } from "../src/cards";
-import type { PutCardRequest, PutCardResponse } from "../src/contract";
+import type { PutCardResponse } from "../src/contract";
 import worker from "../src/index";
-import { ALLOWED, makeEnv, makeRequest } from "./helpers";
+import {
+  ALLOWED,
+  PIKACHU,
+  createCollection,
+  makeEnv,
+  makeRequest,
+  putCardRequest as putRequest,
+} from "./helpers";
 
 const NOW = 1_765_000_000_000; //a fixed time (ms, UTC): never the real clock
-
-//a request as it arrives from the internet (see test/helpers.ts): copying a
-//request with `new Request(request, ...)` loses that type, this keeps it
-const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
-
-//Pikachu, Base Set
-const PIKACHU: PutCardRequest = {
-  quantity: 1,
-  setId: "base1",
-  setName: "Base",
-  setTotal: 102,
-  dexNumbers: [25],
-};
-
-//creates a collection through the API and returns its token
-async function createCollection(env: Env): Promise<string> {
-  const res = await worker.fetch(
-    makeRequest({ method: "POST", path: "/v1/collections" }),
-    env,
-  );
-  return ((await res.json()) as { token: string }).token;
-}
-
-//a PUT as the React app will send it. `body` is a value to send as JSON, or
-//a string to send as it is (to test broken JSON)
-function putRequest(
-  token: string,
-  cardPath: string,
-  body: unknown,
-  headers: Record<string, string> = { "Content-Type": "application/json" },
-) {
-  const request = makeRequest({
-    method: "PUT",
-    path: `/v1/collection/cards/${cardPath}`,
-    headers: { Authorization: `Bearer ${token}`, ...headers },
-  });
-  return new IncomingRequest(request, {
-    body: typeof body === "string" ? body : JSON.stringify(body),
-  });
-}
 
 //the one collection row these tests create, read from the database directly
 async function onlyCollection() {
@@ -303,10 +270,11 @@ describe("PUT /v1/collection/cards/{cardId}: refusals", () => {
   it("asks for a token before looking at the body", async () => {
     const { env } = makeEnv();
     const res = await worker.fetch(
-      new IncomingRequest(
-        makeRequest({ method: "PUT", path: "/v1/collection/cards/nope" }),
-        { body: "not json" },
-      ),
+      makeRequest({
+        method: "PUT",
+        path: "/v1/collection/cards/nope",
+        body: "not json",
+      }),
       env,
     );
 
@@ -314,7 +282,7 @@ describe("PUT /v1/collection/cards/{cardId}: refusals", () => {
     expect(res.status).toBe(401);
   });
 
-  it("answers 405 with Allow: PUT for a method the card URL does not support", async () => {
+  it("answers 405 with Allow: PUT, DELETE for a method the card URL does not support", async () => {
     const { env } = makeEnv();
     const token = await createCollection(env);
 
@@ -328,7 +296,7 @@ describe("PUT /v1/collection/cards/{cardId}: refusals", () => {
     );
 
     expect(res.status).toBe(405);
-    expect(res.headers.get("Allow")).toBe("PUT");
+    expect(res.headers.get("Allow")).toBe("PUT, DELETE");
   });
 });
 
