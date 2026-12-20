@@ -1,8 +1,9 @@
 # Collection API: design
 
 **Status:** Approved for implementation, 2026-11-29 (roadmap phase C0).
-Updated 2026-12-09 after C2 (the schema as built and measured) and 2026-12-12
-after C3 (identity as built); history in section 10.
+Updated 2026-12-09 after C2 (the schema as built and measured), 2026-12-12
+after C3 (identity as built) and 2026-12-19 after C4 (the API as built);
+history in section 10.
 **Owner:** Ali (`elpsykongroo14`)
 **Roadmap item:** R12 "Collection tracker"
 **Repository:** `pokemon-finder-collection-api` (this repo)
@@ -147,8 +148,18 @@ instead of two (decision D-C14).
   to every new card, the most frequent and scarcest operation. Added later, if
   the summary turns out to be read often (D-C12): an index is a safe,
   additive migration.
+- _(Added in C4, migration `0002`.)_ **`collections.card_count`:** the number
+  of distinct cards the collection owns, so the quota check reads one row
+  instead of counting every card (D-C9). A deliberate denormalisation with an
+  invariant, `card_count = COUNT(*)` of the collection's cards, kept exact by
+  changing it in the **same transaction** as the card, with the decision ("is
+  this card new?") taken inside that transaction. `CHECK (card_count >= 0)`
+  turns any drift below zero into an error. Tested over long sequences of marks
+  and unmarks against a model kept by the test.
 - **Timestamps:** integer milliseconds since 1970, UTC, from `Date.now()` in the
-  Worker, passed as parameters.
+  Worker, passed as parameters. `updated_at` is written as
+  `max(updated_at, now)`, so a Worker whose clock is slightly behind can never
+  break `CHECK (updated_at >= created_at)`.
 - **The total number of cards for a Pokémon** (the "Y" in FR3) is not stored.
   The app already has it from the proxy. Each piece of data lives where it
   already exists.
@@ -156,7 +167,7 @@ instead of two (decision D-C14).
   recorded in each database's `d1_migrations` table. An applied migration is
   never edited; a change is a new migration.
 
-### 4.4 API (summary; full contract in `docs/API.md` and `src/contract.ts`, C4)
+### 4.4 API (as built in C4; full reference in `docs/API.md`, types in `src/contract.ts`)
 
 All routes under `/v1`, JSON bodies, one error format:
 `{ "error": { "code": "...", "message": "..." } }`.
@@ -174,6 +185,38 @@ All routes under `/v1`, JSON bodies, one error format:
 
 Writes are per card, so two devices only conflict when they change the same
 card at the same moment (the last write wins).
+
+_(As built in C4.)_
+
+- **One URL per card** (Q4): the preflight per new card id is accepted. D1
+  writes run out before requests do (25,000 marks a day by writes, 50,000 by
+  requests); measured again in C9. A bulk route could be added within v1.
+- **`PUT` is the card's full desired state** (never "add one"), so it is
+  idempotent and a client can retry after a lost response. It answers `201`
+  when it created the card and `200` when it replaced it (RFC 9110). `DELETE`
+  answers `204` whether or not the card was owned.
+- **Validation in two layers** (D-C6: hand-written, pure, in `src/validate.ts`):
+  the validator checks the real range (dex 1–1025, 0–3 distinct dex numbers,
+  set total 1–999, the set id equal to the card id's prefix); the database
+  checks the impossible. Anything the database would refuse is refused first by
+  the validator, so a client mistake is a `400`, never a `500`. The card id
+  pattern was derived from all 20,776 ids in the TCG data. Unknown body fields
+  are ignored, never copied (no mass assignment).
+- **Bodies are read as a stream with a 2 KB limit** (`src/body.ts`): `413`
+  beyond it, `415` if not sent as `application/json`. The platform would
+  accept 100 MB.
+- **All SQL is in `src/store.ts`, with bound parameters only.** A write that
+  touches several tables is one `db.batch`, one transaction: a card is never
+  stored without its Pokémon rows or its count.
+- **The quota (D-C9):** 5,000 distinct cards, a constant in the code. It is a
+  policy, checked before the write, so concurrent requests can pass it by a
+  few; the counter itself stays exact. Changing an owned card's quantity is
+  always allowed.
+- **Quantity edits only rewrite what changed:** the card's Pokémon rows are
+  deleted and inserted only when the list differs (2 rows written instead of 5).
+- **The contract is shared by copy** (D-C7): the React app copies
+  `src/contract.ts`, types only, with a version note. `test/api-doc.test.ts`
+  fails if a route or an error code is missing from `docs/API.md`.
 
 ### 4.5 CORS
 
@@ -210,7 +253,8 @@ the dex index 1, the collection's `updated_at` 1. (The C0 planning value was 8.)
 - Per-set summary: about 2 rows read per owned card (the rows, then the
   grouping); 4,000 for a 2,000-card collection.
 - Quota check by `COUNT(*)`: 1 row read per owned card, on every new card. Open
-  question for C4 (D-C9): a counter column would make it 1 row.
+  question for C4 (D-C9): a counter column would make it 1 row. _(Answered in C4: a
+  counter column, `card_count`; see below.)_
 - Deleting a collection: about 2 rows written per owned card (cascades
   included); 4,000 for a 2,000-card collection.
 - _(Measured in C3.)_ Creating a collection: 2 rows written (the row and its
@@ -219,6 +263,29 @@ the dex index 1, the collection's `updated_at` 1. (The C0 planning value was 8.)
   a day on creation (about 9 % of the budget).
 - Requests: each API call can cost two Worker requests (preflight plus the call)
   unless preflights are cached. The proxy's current usage is still to be measured.
+
+**Measured in C4** (local D1, the same engine; pinned by the store tests):
+
+| Operation                                        | Rows written | Rows read                 |
+| ------------------------------------------------ | ------------ | ------------------------- |
+| Mark a new card: 0 / 1 / 3 Pokémon               | 2 / 4 / 8    | 4 (state 1, batch 3)      |
+| Change only the quantity, or repeat the same PUT | 2            | 7                         |
+| Quota check (the state read before a write)      | 0            | 1 or 2, whatever the size |
+| Unmark a card: 1 / 3 Pokémon                     | 3 / 5        | at most 8 / 12            |
+| Unmark a card not owned (a retry)                | 0            | 1                         |
+| Owned cards for one Pokémon                      | 0            | about 2 per matching card |
+| Summary                                          | 0            | 2 per owned card          |
+| Delete the collection                            | 2 per card+1 | about 9 per card          |
+
+- Writes: about **25,000 new cards** or **50,000 quantity changes** a day for
+  the whole app.
+- The quota check is a counter (D-C9). Counting with `COUNT(*)` instead would
+  have cost one read per owned card on every new card: about 12.5 million reads
+  to fill one 5,000-card collection, 2.5 times the whole daily read budget.
+- A full 5,000-card collection: its summary reads 10,000 rows (500 such reads
+  a day would use the whole read budget), and deleting it writes 10,001 rows
+  (10 % of the day). Both are inputs to the rate limits in C5 and to how often
+  the app fetches the summary (C8).
 
 **At a larger scale** we would, in order: move to Workers Paid; cache the summary;
 reconsider one Durable Object per collection.
@@ -242,21 +309,22 @@ reconsider one Durable Object per collection.
 
 ## 7. Risks and mitigations
 
-| Risk                                                   | Mitigation                                                                                                                                                             |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A user loses their code and their collection           | Clear warning in Settings; easy copy button; no promise of recovery                                                                                                    |
-| A token is stolen (copied, or read by injected script) | XSS discipline (React escaping, no `dangerouslySetInnerHTML`); Content Security Policy for the React app planned in C7 (decided in C3); user can delete the collection |
-| A script exhausts the daily budget                     | Rate limit on creation (per IP) and on writes (per collection), a quota per collection, body size limit (C5)                                                           |
-| A bad migration destroys data                          | Never edit an applied migration; expand and contract; staging first; Time Travel restore practised (C6)                                                                |
-| A schema mistake found after launch                    | This review; constraint tests in C2; forward migrations only                                                                                                           |
-| Shared request budget with the proxy                   | Preflight caching; measure the proxy's usage; scheduled usage check (C9)                                                                                               |
-| Scope creep                                            | Non-goals in section 3                                                                                                                                                 |
+| Risk                                                   | Mitigation                                                                                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A user loses their code and their collection           | Clear warning in Settings; easy copy button; no promise of recovery                                                                                                     |
+| A token is stolen (copied, or read by injected script) | XSS discipline (React escaping, no `dangerouslySetInnerHTML`); Content Security Policy for the React app planned in C7 (decided in C3); user can delete the collection  |
+| A script exhausts the daily budget                     | Rate limit on creation (per IP) and on writes (per collection), a quota per collection, body size limit (C5)                                                            |
+| A bad migration destroys data                          | Never edit an applied migration; expand and contract; staging first; Time Travel restore practised (C6)                                                                 |
+| A schema mistake found after launch                    | This review; constraint tests in C2; forward migrations only                                                                                                            |
+| Shared request budget with the proxy                   | Preflight caching; measure the proxy's usage; scheduled usage check (C9)                                                                                                |
+| Scope creep                                            | Non-goals in section 3                                                                                                                                                  |
+| A `PUT` races a deletion of its collection             | The batch rolls back (no damage) but answers `500` instead of `401`. Needs two devices within milliseconds. Fix in C5: on a failed write, re-read the state, then `401` |
+| Generation 10 Pokémon (2027)                           | The validator refuses dex numbers above 1025: raise `MAX_DEX` in `src/validate.ts` when their cards reach the TCG data (one-line deploy)                                |
+| One request spends a large share of the budget         | Deleting a 5,000-card collection writes 10 % of a day; its summary reads 0.2 %. Rate limits per collection (C5); fetch the summary on demand (C8)                       |
+| A database falls behind the migrations                 | Tests and CI rebuild theirs from `migrations/`; `npm run dev` applies pending local migrations; `npm run migrations:status` shows local and remote                      |
 
 ## 8. Open questions
 
-- Quota of distinct cards per collection, and how to check it: `COUNT(*)` on
-  every new card, or a counter column (D-C9, C4).
-- Preflight cost of per-URL routes (Q4, C4).
 - Retention of abandoned collections (D-C10, C5).
 - Staging environment (D-C11, C6).
 - Where per-set progress appears in the UI (D-C12, C8).
@@ -278,6 +346,10 @@ reconsider one Durable Object per collection.
 | D-C13 | CI deploy token        | Worker created by hand; token has Workers Editor on this Worker only |
 | D-C14 | Types and table layout | `STRICT` tables; `WITHOUT ROWID` for composite keys                  |
 | D-C15 | Creation rate limit    | 3 per 60 s per IP, on top of the global 60 per 60 s                  |
+| D-C6  | Input validation       | Hand-written pure validators; revisit past about 5 body shapes       |
+| D-C7  | Sharing the contract   | The app copies `src/contract.ts` (types only) with a version note    |
+| D-C9  | Quota                  | 5,000 distinct cards, checked with a `card_count` counter column     |
+| Q4    | Preflights per URL     | One URL per card; measure in C9; a bulk route is possible within v1  |
 
 ## 10. History
 
@@ -286,3 +358,4 @@ reconsider one Durable Object per collection.
 | 2026-11-29 | Approved (C0).                                                                                                                                                                                                                                                                                                                                                            |
 | 2026-12-09 | C2: section 4.3 rewritten for the schema as built (integer ids instead of UUIDs, `STRICT` and `WITHOUT ROWID`, dex bound 1–9999 instead of 1–1025, no index by set). Section 5 estimate replaced by measurements (4 rows per mark instead of 8). D1 counts writes to hidden primary-key indexes: answered, removed from section 8. Decisions D-C8, D-C13 and D-C14 added. |
 | 2026-12-12 | C3: identity as built (section 4.2); `GET /v1/collection` added to section 4.4 as the token check the app needs to import a code; creation and authentication costs measured (section 5); D-C15 added.                                                                                                                                                                    |
+| 2026-12-19 | C4: the API as built (section 4.4); `card_count` and `max(updated_at, now)` added to section 4.3 (migration `0002`); C4 costs measured (section 5); four risks added (section 7); D-C9 and Q4 answered and removed from section 8; D-C6, D-C7, D-C9 and Q4 added to section 9.                                                                                            |
