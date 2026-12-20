@@ -76,3 +76,27 @@ route can answer 403, because a client can only name its own collection.
 Creating a collection is the only write without a token and costs 2 rows, so
 it has its own limit: 3 a minute per IP. Without it, one script could spend
 the whole day's writes in a few hours.
+
+12-19-2026: the collection API
+
+Every route of the collection API works now: mark a card owned, change its
+quantity, unmark it, list the cards showing one Pokémon, get progress per set,
+and delete everything. PUT carries the card's whole state ("quantity is 3",
+never "add one"), so a retry after a lost response cannot double anything, and
+DELETE answers 204 even for a card that was not owned.
+
+Input is checked twice on purpose: the validator checks the real range and
+answers 400, the database refuses only the impossible. I derived the card id
+pattern from all 20,776 real ids instead of guessing; ex10-? is a real card,
+and its ? must be percent-encoded.
+
+The quota uses a counter column instead of COUNT(*). Counting on every new card
+would have cost about 12.5 million reads to fill one 5,000-card collection,
+more than two days of the free budget. The counter only stays true because it
+changes in the same transaction as the card, decided inside that transaction.
+
+Three bugs got past tests that looked fine: a migration without its last
+semicolon (the tests split statements, Wrangler does not), a counter test that
+never unmarked an owned card, and a docs check whose parser found 3 error codes
+out of 15. Since then CI applies migrations the way Wrangler does, npm run dev
+migrates my local database first, and tests check their own strength.
