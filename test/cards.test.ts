@@ -369,7 +369,7 @@ describe("PUT when the collection disappears after authentication", () => {
       request: putRequest(token, "base1-58", PIKACHU),
       env,
       params: { cardId: "base1-58" },
-      clientIp: "203.0.113.7",
+      clientKey: "203.0.113.7",
       collectionId: collection?.id ?? -1,
     });
 

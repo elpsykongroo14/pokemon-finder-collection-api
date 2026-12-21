@@ -26,8 +26,8 @@ async function handle(
   //2) rate limit. cloudflare sets CF-Connecting-IP in production;
   //'wrangler dev' does not, and the limiter rejects a null key, so local requests
   //share one "local" bucket (same fallback as the proxy)
-  const clientIp = request.headers.get("CF-Connecting-IP") ?? "local";
-  const { success } = await env.API_RATE_LIMITER.limit({ key: clientIp });
+  const clientKey = request.headers.get("CF-Connecting-IP") ?? "local";
+  const { success } = await env.API_RATE_LIMITER.limit({ key: clientKey });
   if (!success) {
     return error(
       429,
@@ -56,7 +56,7 @@ async function handle(
   }
 
   //4) the handler
-  return match.route.handler({ request, env, params: match.params, clientIp });
+  return match.route.handler({ request, env, params: match.params, clientKey });
 }
 
 export default {
