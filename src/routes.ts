@@ -13,7 +13,7 @@ export interface HandlerContext {
   request: Request;
   env: Env;
   params: Record<string, string>;
-  clientIp: string;
+  clientKey: string;
 }
 
 export type Handler = (context: HandlerContext) => Promise<Response>;
@@ -71,11 +71,11 @@ async function health(): Promise<Response> {
 //nothing to choose; the server makes the token
 async function createCollection({
   env,
-  clientIp,
+  clientKey,
 }: HandlerContext): Promise<Response> {
   //the only write anyone can make without a token, so itt has its own
   //tighter limit on top of the global one
-  const { success } = await env.CREATE_RATE_LIMITER.limit({ key: clientIp });
+  const { success } = await env.CREATE_RATE_LIMITER.limit({ key: clientKey });
   if (!success) {
     return error(
       429,
