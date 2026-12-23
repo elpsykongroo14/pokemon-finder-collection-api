@@ -105,6 +105,20 @@ describe("POST /v1/collections", () => {
     expect(createLimit).toHaveBeenCalledWith({ key: IP });
   });
 
+  it("counts creations from one IPv6 /64 as one client", async () => {
+    const { env, createLimit } = makeEnv();
+    await worker.fetch(
+      makeRequest({
+        method: "POST",
+        path: "/v1/collections",
+        ip: "2001:db8:1:2::7",
+      }),
+      env,
+    );
+
+    expect(createLimit).toHaveBeenCalledWith({ key: "2001:db8:1:2::/64" });
+  });
+
   it("answers 429 with Retry-After when the creation limit is reached, and stores nothing", async () => {
     const { env } = makeEnv({ createAllowed: false });
     const res = await worker.fetch(createRequest(), env);

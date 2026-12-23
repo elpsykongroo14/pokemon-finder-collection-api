@@ -46,6 +46,13 @@ export type RouteDefinitions =
 //"middleware"): the returned handler checks the token first, and calls the
 //real one only with a collection  id in hand. so the check is written once,
 //and a protected handler cannot be reached around it
+//
+//then the per collection rate limit (decision D-C16), here for the same
+//reason: every protected route gets it, none can forget it. it needs the
+//collection id, so it can only run after authentication.
+//the per IP limit (src/index.ts) stops one network; this one stops one
+//collection, whatever the number of networks: the same token used from many
+//IPs, or a runaway client on several devices at once.
 function requireCollection(handler: CollectionHandler): Handler {
   return async (context) => {
     const auth = await authenticate(
@@ -53,6 +60,21 @@ function requireCollection(handler: CollectionHandler): Handler {
       context.env.DB,
     );
     if (auth.kind !== "authenticated") return unauthorized(auth.kind);
+
+    //the key is the collection's id: stable, one per collection, an never
+    //shown to anyone (it leaves no trace a client could see)
+    const { success } = await context.env.COLLECTION_RATE_LIMITER.limit({
+      key: String(auth.collectionId),
+    });
+    if (!success) {
+      return error(
+        429,
+        "rate_limited",
+        "Too many requests for this collection. Try again in a minute.",
+        { "Retry-After": "60" },
+      );
+    }
+
     return handler({ ...context, collectionId: auth.collectionId });
   };
 }

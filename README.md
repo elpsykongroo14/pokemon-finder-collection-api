@@ -54,11 +54,15 @@ Every error has the same shape:
    headers (`Max-Age` 7200 s). Nothing else runs.
 2. **Rate limit:** 60 requests per 60 s per client IP (`429` with
    `Retry-After: 60` above that). Preflights are not counted.
-   `POST /v1/collections` has a second limit of its own: 3 per 60 s per IP.
+   `POST /v1/collections` has a second limit of its own: 3 per 60 s per IP. An IPv6 client is counted by its /64 prefix (`src/ip.ts`): one connection
+   usually owns a whole /64, so a full address would be a free new key.
 3. **Routing:** `404 not_found` for an unknown path (a trailing slash counts as
    a different path), `405 method_not_allowed` with an `Allow` header for a known
    path and the wrong method.
 4. **Authentication**, for protected routes only: `401` without a valid token.
+   Then a second rate limit, **per collection**: 60 requests per 60 s for one
+   collection, whatever the IP (`429`). It stops one token used from many
+   networks, or a client stuck in a loop on several devices.
 5. **Validation** of the path, query and body (`src/validate.ts`, `src/body.ts`):
    `400` with a precise code, `413` for a body over 2 KB, `415` for a body not
    sent as JSON.
@@ -81,11 +85,12 @@ one subdomain label at most). **If the app's host changes, change both repos.**
 
 ## Configuration
 
-| Name                  | Kind                                       | Where it lives   |
-| --------------------- | ------------------------------------------ | ---------------- |
-| `API_RATE_LIMITER`    | rate limiting binding (every request)      | `wrangler.jsonc` |
-| `CREATE_RATE_LIMITER` | rate limiting binding (creation)           | `wrangler.jsonc` |
-| `DB`                  | D1 database `collection-api` (region WEUR) | `wrangler.jsonc` |
+| Name                      | Kind                                       | Where it lives   |
+| ------------------------- | ------------------------------------------ | ---------------- |
+| `API_RATE_LIMITER`        | rate limiting binding (every request)      | `wrangler.jsonc` |
+| `CREATE_RATE_LIMITER`     | rate limiting binding (creation)           | `wrangler.jsonc` |
+| `DB`                      | D1 database `collection-api` (region WEUR) | `wrangler.jsonc` |
+| `COLLECTION_RATE_LIMITER` | rate limiting binding (per collection)     | `wrangler.jsonc` |
 
 There are no secrets. The `Env` type is generated from `wrangler.jsonc` by
 `npm run types` into `worker-configuration.d.ts`, which is **not committed**:
