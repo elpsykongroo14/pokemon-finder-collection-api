@@ -4,7 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-29",
 
-  // rate limiters, both keyed by the client IP (see src/index.ts)
+  // rate limiters: two keyed by the client IP (src/index.ts), one keyed by
+  // the collection (src/routes.ts)
   //namespace_id must be unique on the account: two limiters that share an id
   //share their counters (the proxy uses "1001)
   "ratelimits": [
@@ -21,6 +22,14 @@
       "name": "CREATE_RATE_LIMITER",
       "namespace_id": "2002",
       "simple": { "limit": 3, "period": 60 },
+    },
+    //every request with a valid token: 60 per 60 s per COLLECTION (keyed by
+    //its id, after authentication; decision D-C16). the per-IP limits stop
+    //one network; this one stops one collection used from many networks
+    {
+      "name": "COLLECTION_RATE_LIMITER",
+      "namespace_id": "2003",
+      "simple": { "limit": 60, "period": 60 },
     },
   ],
 

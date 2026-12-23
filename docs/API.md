@@ -65,9 +65,11 @@ read the answers; it is not what protects the data: the token is.
    address.
 3. Routing → `404` (no such path) or `405` (wrong method, with `Allow`).
 4. Authentication → `401`.
-5. Validation of the path, query and body → `400`, `413`, `415`.
-6. The collection's state → `409`.
-7. The operation.
+5. Rate limit per collection: 60 requests per 60 s per collection, whatever
+   the IP → `429` (`Retry-After: 60`).
+6. Validation of the path, query and body → `400`, `413`, `415`.
+7. The collection's state → `409`.
+8. The operation.
 
 A client that has not authenticated never learns what a valid body looks like.
 
@@ -82,6 +84,7 @@ A client that has not authenticated never learns what a valid body looks like.
 | Set total                      | 1 to 999                                                  |
 | Request body                   | 2,048 bytes                                               |
 | Requests                       | 60 per 60 s per IP (IPv6: per /64); creation 3 per 60 s   |
+| Requests with a token          | Also 60 per 60 s per collection                           |
 
 ### Errors
 

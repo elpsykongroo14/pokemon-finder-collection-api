@@ -22,13 +22,17 @@ const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 export interface FakeEnvOptions {
   allowed?: boolean; //what the global limiter answers
   createAllowed?: boolean; //what the creation limiter answers
+  collectionAllowed?: boolean; //what the per-collection limiter answers
   limiterThrows?: boolean; //simulate an outage of the global limiter binding
 }
 
-//a fake rate limiter: answers 'allowed', and records every call
+//a fake rate limiter: answers 'allowed', and records every call.
+//vi.fn is given the real method's type, RateLimit["limit"], so the recorded
+//calls are typed: without it, 'limit.mock.calls' would be typed as calls with
+//no arguments, and a test reading 'calls[0][0].key' would not compile
 function fakeLimiter(allowed: boolean, throws = false) {
   return {
-    limit: vi.fn(async () => {
+    limit: vi.fn<RateLimit["limit"]>(async () => {
       if (throws) throw new Error("rate limiter is down: secret-detail");
       return { success: allowed };
     }),
@@ -38,18 +42,26 @@ function fakeLimiter(allowed: boolean, throws = false) {
 export function makeEnv({
   allowed = true,
   createAllowed = true,
+  collectionAllowed = true,
   limiterThrows = false,
 }: FakeEnvOptions = {}) {
   const apiLimiter = fakeLimiter(allowed, limiterThrows);
   const createLimiter = fakeLimiter(createAllowed);
+  const collectionLimiter = fakeLimiter(collectionAllowed);
   //'satisfies Env': if the real Env gains a binding, this line stops
   //compiling until the fake one has it too
   const env = {
     API_RATE_LIMITER: apiLimiter,
     CREATE_RATE_LIMITER: createLimiter,
+    COLLECTION_RATE_LIMITER: collectionLimiter,
     DB: testEnv.DB,
   } satisfies Env;
-  return { env, limit: apiLimiter.limit, createLimit: createLimiter.limit };
+  return {
+    env,
+    limit: apiLimiter.limit,
+    createLimit: createLimiter.limit,
+    collectionLimit: collectionLimiter.limit,
+  };
 }
 
 export interface RequestOptions {
