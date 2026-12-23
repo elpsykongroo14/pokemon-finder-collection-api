@@ -54,7 +54,8 @@ Every error has the same shape:
    headers (`Max-Age` 7200 s). Nothing else runs.
 2. **Rate limit:** 60 requests per 60 s per client IP (`429` with
    `Retry-After: 60` above that). Preflights are not counted.
-   `POST /v1/collections` has a second limit of its own: 3 per 60 s per IP.
+   `POST /v1/collections` has a second limit of its own: 3 per 60 s per IP. An IPv6 client is counted by its /64 prefix (`src/ip.ts`): one connection
+   usually owns a whole /64, so a full address would be a free new key.
 3. **Routing:** `404 not_found` for an unknown path (a trailing slash counts as
    a different path), `405 method_not_allowed` with an `Allow` header for a known
    path and the wrong method.

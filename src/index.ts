@@ -10,6 +10,7 @@
 
 import { allowedOrigin, preflight, withCors } from "./cors";
 import { error } from "./https";
+import { ipKey } from "./ip";
 import { matchRoute } from "./router";
 import { routes } from "./routes";
 
@@ -26,7 +27,7 @@ async function handle(
   //2) rate limit. cloudflare sets CF-Connecting-IP in production;
   //'wrangler dev' does not, and the limiter rejects a null key, so local requests
   //share one "local" bucket (same fallback as the proxy)
-  const clientKey = request.headers.get("CF-Connecting-IP") ?? "local";
+  const clientKey = ipKey(request.headers.get("CF-Connecting-IP") ?? "local");
   const { success } = await env.API_RATE_LIMITER.limit({ key: clientKey });
   if (!success) {
     return error(

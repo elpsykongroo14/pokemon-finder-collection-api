@@ -142,6 +142,17 @@ describe("rate limiting", () => {
     expect(limit).toHaveBeenCalledWith({ key: "local" });
   });
 
+  it("counts every address of one IPv6 /64 as one client", async () => {
+    const { env, limit } = makeEnv();
+    await worker.fetch(makeRequest({ ip: "2001:db8:1:2::1" }), env);
+    await worker.fetch(makeRequest({ ip: "2001:db8:1:2:aaaa::9" }), env);
+
+    expect(limit.mock.calls).toEqual([
+      [{ key: "2001:db8:1:2::/64" }],
+      [{ key: "2001:db8:1:2::/64" }],
+    ]);
+  });
+
   it("answers 429 with Retry-After and CORS, before routing", async () => {
     const { env } = makeEnv({ allowed: false });
     //an unknown path: if routing ran first, this would be a 404

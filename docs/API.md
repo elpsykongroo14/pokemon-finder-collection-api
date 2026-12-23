@@ -60,7 +60,9 @@ read the answers; it is not what protects the data: the token is.
 
 1. Preflight (`OPTIONS`) → `204`.
 2. Rate limit: 60 requests per 60 s per IP → `429` (`Retry-After: 60`).
-   `POST /v1/collections` also has its own: 3 per 60 s per IP.
+   `POST /v1/collections` also has its own: 3 per 60 s per IP. An IPv6
+   client is counted by its /64 prefix (its first 64 bits), not by its full
+   address.
 3. Routing → `404` (no such path) or `405` (wrong method, with `Allow`).
 4. Authentication → `401`.
 5. Validation of the path, query and body → `400`, `413`, `415`.
@@ -79,7 +81,7 @@ A client that has not authenticated never learns what a valid body looks like.
 | Set name                       | 1 to 100 characters, no control characters or edge spaces |
 | Set total                      | 1 to 999                                                  |
 | Request body                   | 2,048 bytes                                               |
-| Requests                       | 60 per 60 s per IP; creation 3 per 60 s per IP            |
+| Requests                       | 60 per 60 s per IP (IPv6: per /64); creation 3 per 60 s   |
 
 ### Errors
 
