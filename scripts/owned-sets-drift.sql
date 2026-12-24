@@ -3,10 +3,10 @@
 -- a copy of OWNED_SETS_DRIFT in src/store.ts, kept identical by
 -- test/drift-script.test.ts. it reads every owned card: run it by hand, rarely.
 --
--- locally:  npx wrangler d1 execute collection-api --local --file scripts/owned-sets-drift.sql
--- remotely: npx wrangler d1 execute collection-api --remote --command "$(grep -v '^--' scripts/owned-sets-drift.sql)"
--- (grep -v drops these comment lines: Wrangler would read a value that
--- starts with "--" as an option, not as SQL)
+-- run it with:  npm run db:drift -- --local   (or --remote)
+-- (scripts/drift-check.mjs: the same on Windows, macOS and Linux. a shell
+-- one-liner with --command "$(...)" does not work on Windows: cmd.exe cuts
+-- the SQL at its first line break)
 
 SELECT 'wrong' AS problem, truth.collection_id, truth.set_id
 FROM (

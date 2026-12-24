@@ -131,7 +131,8 @@ rm -rf .wrangler/state      # throw the local database away; npm run dev rebuild
 - **Always write `--local` or `--remote`.** `--remote` is the real database.
 - **Never edit a migration that has been applied to a shared database**
   (remote, staging): write a new one. Wrangler does not notice an edited file.
-- Every table is `STRICT`; tables with a composite key are `WITHOUT ROWID`.
+- Every table is `STRICT`; tables with a composite key are `WITHOUT ROWID`. leaves them wrong. `npm run db:drift -- --local` (or `--remote`) lists any
+  disagreement, and exits with 1 if it finds one.
   The reasons are in `docs/DESIGN.md`.
 - **`owned_sets` and `collections.card_count` are derived data:** running
   totals of `owned_cards`, changed in the same batch as each card. Every write
