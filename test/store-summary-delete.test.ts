@@ -1,6 +1,10 @@
 //tests for getSummary and deleteCollection (src/store.ts), against the real
 //local D1 (empty and freshly migrated before every test): what they return
 //or remove, what they cost, and their query plans.
+//tests for getSummary and deleteCollection (src/store.ts), against the real
+//local D1 (empty and freshly migrated before every test): what they return
+//or remove, what they cost, and their query plans. how owned_sets (the table
+//the summary reads) is kept true is tested in test/store-sets.test.ts.
 
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -8,6 +12,7 @@ import type { PutCardRequest } from "../src/contract";
 import {
   DELETE_COLLECTION,
   SUMMARY_BY_SET,
+  deleteCard,
   deleteCollection,
   findCollectionIdByTokenHash,
   getSummary,
@@ -106,9 +111,10 @@ describe("getSummary", () => {
     await putCard(env.DB, id, "base2-5", JUNGLE, NOW);
 
     await putCard(env.DB, id, "base1-58", { ...BASE, quantity: 4 }, NOW);
-    await env.DB.prepare(
-      "DELETE FROM owned_cards WHERE card_id = 'base2-5'",
-    ).run();
+    //through the store, as the API does: since migration 0003 the summary
+    //reads counters that only the store's writes keep true. a DELETE on
+    //owned_cards alone would leave owned_sets behind (see the drift check)
+    await deleteCard(env.DB, id, "base2-5", NOW);
 
     expect(await getSummary(env.DB, id)).toEqual({
       cards: 1,
@@ -143,20 +149,29 @@ describe("getSummary", () => {
     });
   });
 
-  it("reads 2 rows per owned card (measured): 600 for a 300-card collection", async () => {
+  it("reads 1 row per set, whatever the number of cards: 10 for 300 cards in 10 sets", async () => {
     const id = await insertCollection(env.DB, HASH_A, NOW);
     await fill(id, 300);
 
     const result = await env.DB.prepare(SUMMARY_BY_SET).bind(id).all();
 
+    //before migration 0003 (D-C17), the same answer read 600 rows
     expect(result.results).toHaveLength(10);
-    expect(result.meta.rows_read).toBe(600);
+    expect(result.meta.rows_read).toBe(10);
   });
 
-  it("finds the collection's cards by primary key, then groups them in a temporary B-tree", async () => {
+  it("reads the same 10 rows for 3,000 cards in the same 10 sets", async () => {
+    const id = await insertCollection(env.DB, HASH_A, NOW);
+    await fill(id, 3000);
+
+    const result = await env.DB.prepare(SUMMARY_BY_SET).bind(id).all();
+
+    expect(result.meta.rows_read).toBe(10);
+  });
+
+  it("reads one range of owned_sets' primary key, already in set order: no sort step", async () => {
     expect(await plan(SUMMARY_BY_SET, 1)).toEqual([
-      "SEARCH owned_cards USING PRIMARY KEY (collection_id=?)",
-      "USE TEMP B-TREE FOR GROUP BY",
+      "SEARCH owned_sets USING PRIMARY KEY (collection_id=?)",
     ]);
   });
 });
@@ -192,20 +207,23 @@ describe("deleteCollection", () => {
     expect(await findCollectionIdByTokenHash(env.DB, HASH_A)).toBeNull();
   });
 
-  it("writes about 2 rows per owned card: 601 for a 300-card collection", async () => {
+  it("writes about 2 rows per owned card: 611 for 300 cards in 10 sets", async () => {
     const id = await insertCollection(env.DB, HASH_A, NOW);
     await fill(id, 300);
 
     const result = await env.DB.prepare(DELETE_COLLECTION).bind(id).run();
 
-    //the collection 1; each card 1 and its Pokémon row 1 (cascades)
-    expect(result.meta.rows_written).toBe(601);
+    //the collection 1; each card 1 and its Pokémon row 1; each set row 1
+    //(all cascades)
+    expect(result.meta.rows_written).toBe(611);
+    expect(await count("owned_sets")).toBe(0);
     expect(await count("owned_card_pokemon")).toBe(0);
   });
 
-  it("finds the collection, then its cards to cascade, through primary keys", async () => {
+  it("finds the collection, then its sets and cards to cascade, through primary keys", async () => {
     expect(await plan(DELETE_COLLECTION, 1)).toEqual([
       "SEARCH collections USING INTEGER PRIMARY KEY (rowid=?)",
+      "SEARCH owned_sets USING PRIMARY KEY (collection_id=?)",
       "SEARCH owned_cards USING PRIMARY KEY (collection_id=?)",
     ]);
   });

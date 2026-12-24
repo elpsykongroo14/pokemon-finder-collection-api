@@ -196,7 +196,8 @@ Errors: `401 unauthorized`.
 
 How many cards and copies the collection owns, and its progress in each set.
 Token: required. Sets are ordered by `setId`; `total` is the set's total as sent
-when its cards were marked (the largest, if they differ).
+when its cards were marked (the largest, if they differ), and `setName` the name
+sent with the latest write to one of its cards.
 
 ```http
 GET /v1/collection/summary
@@ -217,9 +218,8 @@ HTTP/1.1 200 OK
 }
 ```
 
-`cards` counts distinct cards; `copies` sums their quantities. Cost: about 2
-rows read per owned card, so fetch it when the user asks for it, not on every
-render.
+`cards` counts distinct cards; `copies` sums their quantities. Cost: about 1
+row read per set the collection owns cards of, whatever the number of cards.
 
 Errors: `401 unauthorized`.
 

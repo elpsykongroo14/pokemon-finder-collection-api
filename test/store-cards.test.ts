@@ -256,43 +256,47 @@ describe("putCard: what it costs", () => {
   //the binding's meta). a red test here means a cost changed: decide whether
   //that is acceptable, then update the number and docs/DESIGN.md section 5.
 
-  it("marking a new single-Pokémon card owned writes 4 rows", async () => {
+  it("marking a new single-Pokémon card owned writes 5 rows", async () => {
     const id = await insertCollection(env.DB, HASH, NOW);
 
-    //collections 1 (count and time), owned_cards 1, owned_card_pokemon 1
-    //plus its dex index 1
-    expect(await put(id, "base1-58", PIKACHU)).toEqual({ read: 3, written: 4 });
+    //collections 1 (count and time), owned_sets 1 (migration 0003, D-C17),
+    //owned_cards 1, owned_card_pokemon 1 plus its dex index 1
+    expect(await put(id, "base1-58", PIKACHU)).toEqual({ read: 4, written: 5 });
   });
 
-  it("a card showing three Pokémon writes 8 rows; one showing none, 2", async () => {
+  it("a card showing three Pokémon writes 9 rows; one showing none, 3", async () => {
     const id = await insertCollection(env.DB, HASH, NOW);
 
     expect(
-      await put(id, "sm115-44", { ...PIKACHU, dexNumbers: [144, 145, 146] }),
-    ).toEqual({ read: 3, written: 8 });
+      await put(id, "sm115-44", {
+        ...PIKACHU,
+        setId: "sm115",
+        dexNumbers: [144, 145, 146],
+      }),
+    ).toEqual({ read: 4, written: 9 });
     expect(await put(id, "base1-91", { ...PIKACHU, dexNumbers: [] })).toEqual({
-      read: 3,
-      written: 2,
+      read: 4,
+      written: 3,
     });
   });
 
-  it("changing only the quantity writes 2 rows: the Pokémon rows are left alone", async () => {
+  it("changing only the quantity writes 3 rows: the Pokémon rows are left alone", async () => {
     const id = await insertCollection(env.DB, HASH, NOW);
     await put(id, "base1-58", PIKACHU);
 
-    //collections 1, owned_cards 1. deleting and re-inserting the Pokémon row
-    //would add 3 more (measured): 5 instead of 2, on the most frequent edit
+    //collections 1, owned_sets 1, owned_cards 1. deleting and re-inserting
+    //the Pokémon row would add 3 more (measured), on the most frequent edit
     expect(await put(id, "base1-58", { ...PIKACHU, quantity: 2 })).toEqual({
-      read: 5,
-      written: 2,
+      read: 7,
+      written: 3,
     });
   });
 
-  it("sending the same PUT again also writes 2 rows", async () => {
+  it("sending the same PUT again also writes 3 rows", async () => {
     const id = await insertCollection(env.DB, HASH, NOW);
     await put(id, "base1-58", PIKACHU);
 
-    expect(await put(id, "base1-58", PIKACHU)).toEqual({ read: 5, written: 2 });
+    expect(await put(id, "base1-58", PIKACHU)).toEqual({ read: 7, written: 3 });
   });
 
   it("reading the state before a write reads 1 row, or 2 when the card is owned", async () => {

@@ -156,6 +156,23 @@ instead of two (decision D-C14).
   this card new?") taken inside that transaction. `CHECK (card_count >= 0)`
   turns any drift below zero into an error. Tested over long sequences of marks
   and unmarks against a model kept by the test.
+- _(Added in C5, migration `0003`, decision D-C17.)_ **`owned_sets`:** one row
+  per (collection, set) the collection owns cards of, holding the set's name and
+  total and two running counters, `owned` (distinct cards) and `copies` (sum of
+  quantities). The summary reads these rows, about one per set (177 sets exist),
+  instead of every owned card: its cost no longer grows with the collection.
+  Derived data with an invariant: a row exists if and only if the collection
+  owns a card of that set, and its counters equal `COUNT(*)` and
+  `SUM(quantity)` of those cards. Kept exact like `card_count`: changed in the
+  same batch as the card, before it, with the decisions taken by subqueries
+  inside the batch; an emptied row is deleted in the same batch. `CHECK (copies
+BETWEEN owned AND 99 * owned)` refuses many drifts outright. `set_total`
+  keeps the largest value seen, `set_name` the latest. **Every write must go
+  through `src/store.ts`**: a statement that changes `owned_cards` alone leaves
+  `owned_sets` wrong. `OWNED_SETS_DRIFT` (in `src/store.ts`) lists every
+  disagreement with a recomputation from `owned_cards`; tests require it to be
+  empty after each of 300 random operations. The earlier "no index by set" note
+  is superseded: neither an index nor `GROUP BY` is needed any more.
 - **Timestamps:** integer milliseconds since 1970, UTC, from `Date.now()` in the
   Worker, passed as parameters. `updated_at` is written as
   `max(updated_at, now)`, so a Worker whose clock is slightly behind can never
@@ -286,6 +303,26 @@ the dex index 1, the collection's `updated_at` 1. (The C0 planning value was 8.)
   a day would use the whole read budget), and deleting it writes 10,001 rows
   (10 % of the day). Both are inputs to the rate limits in C5 and to how often
   the app fetches the summary (C8).
+
+**Measured in C5** (local D1, pinned by the store tests), after migration
+`0003` (`owned_sets`, D-C17). Every card write now also writes the set's row:
+
+| Operation                                        | Rows written               | Rows read                   |
+| ------------------------------------------------ | -------------------------- | --------------------------- |
+| Mark a new card: 0 / 1 / 3 Pokémon               | 3 / 5 / 9                  | 5 (state 1, batch 4)        |
+| Change only the quantity, or repeat the same PUT | 3                          | 9 (state 2, batch 7)        |
+| Swap a card's 3 Pokémon for 3 others             | 12                         | about 14                    |
+| Unmark a card: 1 / 3 Pokémon                     | 4 / 6                      | at most 12 / 20             |
+| ... when it is its set's last card               | +1                         |                             |
+| Unmark a card not owned (a retry)                | 0                          | 1                           |
+| Summary                                          | 0                          | **1 per set**, not per card |
+| Delete the collection                            | 2 per card + 1 per set + 1 | about 9 per card            |
+
+- Writes: about **20,000 new cards** or **33,000 quantity changes** a day for
+  the whole app (25,000 and 50,000 before): the price of D-C17.
+- A full 5,000-card collection's summary reads at most about 177 rows instead of
+  10,000. One client calling it 60 times a minute (the rate limit) would need
+  more than 7 hours to use up the daily reads, instead of about 8 minutes.
 
 **At a larger scale** we would, in order: move to Workers Paid; cache the summary;
 reconsider one Durable Object per collection.
