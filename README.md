@@ -133,6 +133,11 @@ rm -rf .wrangler/state      # throw the local database away; npm run dev rebuild
   (remote, staging): write a new one. Wrangler does not notice an edited file.
 - Every table is `STRICT`; tables with a composite key are `WITHOUT ROWID`.
   The reasons are in `docs/DESIGN.md`.
+- **`owned_sets` and `collections.card_count` are derived data:** running
+  totals of `owned_cards`, changed in the same batch as each card. Every write
+  goes through `src/store.ts`; a statement that changes `owned_cards` by hand
+  leaves them wrong. `scripts/owned-sets-drift.sql` lists any disagreement
+  (no rows means none); its header has the commands.
 - **Migrate, then deploy.** Until CI migrates, a pull request that
   adds a migration is applied to the remote database by hand **after** CI is
   green and **before** merging, because merging deploys. A migration must be

@@ -168,17 +168,24 @@ describe("deleteCard: what it costs", () => {
   //neighbouring entry exists, so the same delete reads 6 rows in an almost
   //empty table and 8 next to other cards (measured, the same at 1,000 cards).
 
-  it("unmarking a single-Pokémon card writes 3 rows", async () => {
+  it("unmarking a single-Pokémon card writes 4 rows, 5 if it was its set's last", async () => {
     const id = await insertCollection(env.DB, HASH, NOW);
     await putCard(env.DB, id, "base1-58", PIKACHU, NOW);
+    await putCard(env.DB, id, "base1-4", PIKACHU, NOW);
 
-    //collections 1; the card 1; its Pokémon row 1 (removed by the cascade)
-    const cost = await remove(id, "base1-58");
-    expect(cost.written).toBe(3);
-    expect(cost.read).toBeLessThanOrEqual(8);
+    //collections 1; owned_sets 1 (the decrement); the card 1; its Pokémon
+    //row 1 (removed by the cascade)
+    const notLast = await remove(id, "base1-58");
+    expect(notLast.written).toBe(4);
+    expect(notLast.read).toBeLessThanOrEqual(12);
+
+    //the same, plus the emptied owned_sets row, deleted
+    const last = await remove(id, "base1-4");
+    expect(last.written).toBe(5);
+    expect(last.read).toBeLessThanOrEqual(12);
   });
 
-  it("unmarking a three-Pokémon card writes 5 rows", async () => {
+  it("unmarking a three-Pokémon card, its set's last, writes 7 rows", async () => {
     const id = await insertCollection(env.DB, HASH, NOW);
     await putCard(
       env.DB,
@@ -189,8 +196,8 @@ describe("deleteCard: what it costs", () => {
     );
 
     const cost = await remove(id, "sm115-44");
-    expect(cost.written).toBe(5);
-    expect(cost.read).toBeLessThanOrEqual(12);
+    expect(cost.written).toBe(7);
+    expect(cost.read).toBeLessThanOrEqual(20);
   });
 
   it("unmarking a card that is not owned writes nothing and reads 1 row", async () => {

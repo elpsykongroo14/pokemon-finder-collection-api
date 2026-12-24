@@ -113,7 +113,36 @@ export const TOUCH_COLLECTION_FOR_CARD = `
       updated_at = max(updated_at, ?3)
   WHERE id = ?1`;
 
-//2) the card itself: an "upsert" (update or insert). INSERT tries to add the
+//2) the card's set in owned_sets (decision D-C17): +1 owned if the card is
+//NEW, and copies changed by the difference between the new quantity and the
+//card's current one (0 if it has none yet). like the counter above, it runs
+//BEFORE the card's upsert: both subqueries must see the card as it was.
+//- no row for the set yet: the collection owns no card of it, so this card
+//  is new, and the INSERT adds the set with owned 1 and copies = quantity.
+//- a row already: ON CONFLICT turns the INSERT into an UPDATE of that row.
+//  in DO UPDATE SET, a bare column name ("owned") is the existing row's
+//  value, "excluded.x" the value the INSERT tried to add.
+//  "coalesce(x, 0)": a subquery that finds no row gives NULL, and NULL in
+//  arithmetic gives NULL; coalesce turns it into 0.
+//set_name follows the latest write; set_total keeps the largest seen, as the
+//summary's MAX() did: if the TCG API's total for a set grows, the newest is
+//the largest. cost: 1 row written, every time (an UPDATE writes its row
+//even when no value changes), and 1 or 2 rows read.
+export const UPSERT_SET_FOR_CARD = `
+  INSERT INTO owned_sets
+    (collection_id, set_id, set_name, set_total, owned, copies)
+  VALUES (?1, ?4, ?5, ?6, 1, ?3)
+  ON CONFLICT (collection_id, set_id) DO UPDATE SET
+    set_name = excluded.set_name,
+    set_total = max(set_total, excluded.set_total),
+    owned = owned + (NOT EXISTS (
+      SELECT 1 FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
+    )),
+    copies = copies + ?3 - coalesce((
+      SELECT quantity FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
+    ), 0)`;
+
+//3) the card itself: an "upsert" (update or insert). INSERT tries to add the
 //row; if the primary key (collection_id, card_id) already exists, the
 //conflict is handled by updating that row instead of failing. "excluded" is
 //the row the INSERT tried to add. added_at is kept from the first insert;
@@ -127,7 +156,7 @@ export const UPSERT_OWNED_CARD = `
     set_name = excluded.set_name,
     set_total = excluded.set_total`;
 
-//3) the card's Pokémon rows that are NOT in the new list. with an unchanged
+//4) the card's Pokémon rows that are NOT in the new list. with an unchanged
 //list (the usual case: only the quantity changed) nothing is deleted, so
 //nothing is rewritten. the list always has three slots: unused slots are
 //0, a dex number no row can have (CHECK dex_number >= 1). never NULL:
@@ -137,7 +166,7 @@ export const DELETE_STALE_POKEMON = `
   DELETE FROM owned_card_pokemon
   WHERE collection_id = ?1 AND card_id = ?2 AND dex_number NOT IN (?3, ?4, ?5)`;
 
-//4) one per dex number in the new list: add it unless it is already there.
+//5) one per dex number in the new list: add it unless it is already there.
 //"DO NOTHING" on a conflict makes it free for rows that exist.
 export const INSERT_POKEMON = `
   INSERT INTO owned_card_pokemon (collection_id, card_id, dex_number)
@@ -158,6 +187,16 @@ export function putCardStatements(
   const [first = 0, second = 0, third = 0] = card.dexNumbers;
   return [
     db.prepare(TOUCH_COLLECTION_FOR_CARD).bind(collectionId, cardId, now),
+    db
+      .prepare(UPSERT_SET_FOR_CARD)
+      .bind(
+        collectionId,
+        cardId,
+        card.quantity,
+        card.setId,
+        card.setName,
+        card.setTotal,
+      ),
     db
       .prepare(UPSERT_OWNED_CARD)
       .bind(
@@ -208,7 +247,33 @@ export const TOUCH_COLLECTION_FOR_REMOVAL = `
       SELECT 1 FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
     )`;
 
-//2) the card. its Pokémon rows go with it: owned_card_pokemon's foreign key
+//2) the card's set in owned_sets: -1 owned, and its quantity off copies.
+//   the set is found through the card's own row (its stored set_id): for a
+//   card that is not owned the subquery gives NULL, "set_id = NULL" is never
+//   true, and nothing is written, as in 1).
+export const DECREMENT_SET_FOR_REMOVAL = `
+  UPDATE owned_sets
+  SET owned = owned - 1,
+      copies = copies - (
+        SELECT quantity FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
+      )
+  WHERE collection_id = ?1
+    AND set_id = (
+      SELECT set_id FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
+    )`;
+
+//3) that set's row, if it has just been emptied (the card was the last of its
+//   set the collection owned): a row exists only while it counts something.
+//   writes nothing unless owned reached 0.
+export const DELETE_EMPTIED_SET = `
+  DELETE FROM owned_sets
+  WHERE collection_id = ?1
+    AND set_id = (
+      SELECT set_id FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2
+    )
+    AND owned = 0`;
+
+//4) the card. its Pokémon rows go with it: owned_card_pokemon's foreign key
 //   is ON DELETE CASCADE, so the database deletes them in the same statement.
 export const DELETE_OWNED_CARD = `
   DELETE FROM owned_cards WHERE collection_id = ?1 AND card_id = ?2`;
@@ -221,6 +286,8 @@ export function deleteCardStatements(
 ): D1PreparedStatement[] {
   return [
     db.prepare(TOUCH_COLLECTION_FOR_REMOVAL).bind(collectionId, cardId, now),
+    db.prepare(DECREMENT_SET_FOR_REMOVAL).bind(collectionId, cardId),
+    db.prepare(DELETE_EMPTIED_SET).bind(collectionId, cardId),
     db.prepare(DELETE_OWNED_CARD).bind(collectionId, cardId),
   ];
 }
@@ -269,34 +336,24 @@ export async function listOwnedByDex(
 
 //the whole collection
 
-//GET /v1/collection/summary: one row per set the collection owns cards of.
-//GROUP BY set_id gathers the collection's cards into one group per set, and
-//each aggregate turns a group into one value:
-//- COUNT(*): how many rows (distinct cards, the primary key guarantees it);
-//- SUM(quantity): how many copies;
-//- MAX(set_name), MAX(set_total): every row of a set carries the same name
-//  and total (copied from the card when it was marked), so any row's value
-//  would do. a column that is not grouped must still be aggregated: standard
-//  SQL refuses it otherwise, and SQLite would silently take it from an
-//  arbitrary row. MAX makes the choice explicit and deterministic, and for
-//  set_total it is also the right one: if the TCG API's total for a set grew
-//  after some of its cards were marked, the largest is the newest.
+//GET /v1/collection/summary: the collection's rows of owned_sets, one per
+//set it owns cards of, in set id order (decision D-C17).
 //
-//the plan: the collection's rows through the primary key (collection_id is
-//its first column), then a temporary B-tree to group and sort by set_id.
-//cost: about 2 rows read per owned card (10,000 for a 5,000-card collection),
-//measured. an index on (collection_id, set_id) would remove the temporary
-//B-tree and halve that, at one more written row per new card: not created
-//revisit when the app's real use of this route is known.
+//the plan: one range of the primary key (collection_id, set_id). the rows
+//come out already sorted by set_id, so there is no sort step.
+//cost: about 1 row read per set the collection owns cards of. there are 177
+//sets in the whole TCG data (2026-12), so it can never be much more, whatever
+//the number of cards: before this table, the same answer read 2 rows per
+//owned card (10,000 for a 5,000-card collection).
+//"AS" names the columns as the contract does.
 export const SUMMARY_BY_SET = `
   SELECT set_id AS setId,
-         MAX(set_name) AS setName,
-         COUNT(*) AS owned,
-         MAX(set_total) AS total,
-         SUM(quantity) AS copies
-  FROM owned_cards
+         set_name AS setName,
+         owned,
+         set_total AS total,
+         copies
+  FROM owned_sets
   WHERE collection_id = ?1
-  GROUP BY set_id
   ORDER BY set_id`;
 
 export async function getSummary(
@@ -330,6 +387,32 @@ export async function getSummary(
     })),
   };
 }
+
+//the drift check: every (collection, set) where owned_sets disagrees with
+//owned_cards, the source of truth. an empty result means the invariant of
+//migration 0003 holds. the first half recomputes the summary the slow way
+//(the query this table replaced) and compares; the second finds rows of
+//owned_sets with no card behind them. "IS NOT" compares NULLs as values
+//(NULL IS NOT 3 is true), where "<>" would give NULL and hide a missing row.
+//it reads every owned card: for tests and an occasional check, never for a
+//request.
+export const OWNED_SETS_DRIFT = `
+  SELECT 'wrong' AS problem, truth.collection_id, truth.set_id
+  FROM (
+    SELECT collection_id, set_id, COUNT(*) AS owned, SUM(quantity) AS copies
+    FROM owned_cards
+    GROUP BY collection_id, set_id
+  ) AS truth
+  LEFT JOIN owned_sets AS s
+    ON s.collection_id = truth.collection_id AND s.set_id = truth.set_id
+  WHERE s.owned IS NOT truth.owned OR s.copies IS NOT truth.copies
+  UNION ALL
+  SELECT 'extra' AS problem, s.collection_id, s.set_id
+  FROM owned_sets AS s
+  WHERE NOT EXISTS (
+    SELECT 1 FROM owned_cards AS c
+    WHERE c.collection_id = s.collection_id AND c.set_id = s.set_id
+  )`;
 
 //DELETE /v1/collection: one statement deletes everything. the collection's
 //row goes; owned_cards' foreign key is ON DELETE CASCADE, so its cards go in
