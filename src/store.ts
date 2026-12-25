@@ -60,6 +60,20 @@ export async function insertCollection(
   return row.id;
 }
 
+//whether the collection still exists: 1 row read, through the primary key.
+//used after a failed write, to tell "the collection was deleted meanwhile"
+//from a real error (src/cards.ts)
+export const COLLECTION_EXISTS =
+  "SELECT 1 AS found FROM collections WHERE id = ?1";
+
+export async function collectionExists(
+  db: D1Database,
+  collectionId: number,
+): Promise<boolean> {
+  const row = await db.prepare(COLLECTION_EXISTS).bind(collectionId).first();
+  return row !== null;
+}
+
 //owned cards
 //
 //every value below reaches SQLite as a bound parameter("?1", "?2"...), never
