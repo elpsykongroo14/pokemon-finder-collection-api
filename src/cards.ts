@@ -16,7 +16,13 @@ import type {
 } from "./contract";
 import { error, json, noContent, unauthorized } from "./https";
 import type { CollectionContext } from "./routes";
-import { deleteCard, getCardState, listOwnedByDex, putCard } from "./store";
+import {
+  collectionExists,
+  deleteCard,
+  getCardState,
+  listOwnedByDex,
+  putCard,
+} from "./store";
 import { validateCardId, validateDexQuery, validatePutCard } from "./validate";
 
 //the most distinct cards one collection may own. a value in
@@ -63,8 +69,25 @@ export async function putOwnedCard({
     );
   }
 
-  //3) the write: one atomic batch
-  await putCard(env.DB, collectionId, cardId.value, card.value, Date.now());
+  //3) the write: one atomic batch.
+  //a race: the collection can be deleted (DELETE /v1/collection, from
+  //another device) between the state read above and this write. the batch
+  //then fails on a foreign key (a set or card row for a collection that no
+  //longer exists), rolls back entirely, and nothing is damaged; but it
+  //throws, which would become a 500. so on failure we look at the state
+  //again: if the collection is gone, the honest answer is the one any later
+  //request would get, 401 invalid_token. we decide from the database's state,
+  //never from the error's text: D1's messages are not a contract and could
+  //change with any release. any other failure is a real error: re-thrown,
+  //it becomes a logged 500 (src/index.ts).
+  try {
+    await putCard(env.DB, collectionId, cardId.value, card.value, Date.now());
+  } catch (err) {
+    if (!(await collectionExists(env.DB, collectionId))) {
+      return unauthorized("invalid");
+    }
+    throw err;
+  }
 
   //4) the answer: what was stored, built from the checked values that were
   //written (no second query). 201 when this request created the card,
