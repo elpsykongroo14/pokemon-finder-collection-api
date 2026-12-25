@@ -33,6 +33,19 @@
     },
   ],
 
+  //logs (Workers Logs), written here so the setting lives in Git and not
+  //only in the dashboard. the API writes one structured line per request
+  //(src/log.ts). Cloudflare's own automatic line per request (the
+  //"invocation log") is turned off: it records request headers and the
+  //client IP (CF-Connecting-IP), and our line records what we need without
+  //either (decision D-C19). head_sampling_rate 1: every request is logged
+  //(about 300 bytes a line, far below the free plan's 0.5 GB a day).
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": { "invocation_logs": false },
+  },
+
   // D1: the collection database. "DB" is the name the code uses (env.DB);
   // database_name is the name in the Cloudflare dashboard and in wrangler
   // commands; database_id is the database's permanent identity.

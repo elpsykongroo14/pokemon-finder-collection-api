@@ -152,7 +152,10 @@ describe("POST /v1/collections", () => {
   });
 
   it("answers a fixed 500 and leaks no token when the database fails", async () => {
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    //src/log.ts writes the request line with console.log and the internal
+    //error line with console.error
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { env } = makeEnv();
     const broken = {
       ...env,
@@ -169,6 +172,15 @@ describe("POST /v1/collections", () => {
     const text = await res.text();
     expect(text).not.toContain("pfc_");
     expect(text).not.toContain("secret-detail");
+    //one internal error line and one request line: neither carries a token
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]?.[0]).toMatchObject({
+      message: "internal error",
+    });
     expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]?.[0]).toMatchObject({ message: "request" });
+    expect(JSON.stringify([log.mock.calls, error.mock.calls])).not.toContain(
+      "pfc_",
+    );
   });
 });

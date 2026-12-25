@@ -46,6 +46,11 @@ export interface ErrorResponse {
   error: {
     code: ErrorCode;
     message: string; //for humans and logs; clients decide on `code`
+    //the id of this request in the API's logs (also in the X-Request-Id
+    //header of every response). a client shows it with an error, so a
+    //report can be matched to its log line. an additive change,
+    //contract version 1 still holds
+    requestId: string;
   };
 }
 

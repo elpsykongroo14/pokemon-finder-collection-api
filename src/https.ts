@@ -3,7 +3,7 @@
 
 //the error codes this API can send now live in the contract (src/contract.ts)
 //next to every other shape a client sees; the helpers below accept only these
-import type { ErrorCode } from "./contract";
+import type { ErrorCode, ErrorResponse } from "./contract";
 
 //headers on every JSON response
 //not store: answers contain a user's collection; no browser or proxy cache.
@@ -27,7 +27,9 @@ export function json(
 }
 
 //the one error format:
-//{"error": {"code": "...", "message": "..."}}
+//{"error": {"code": "...", "message": "...", "requestId": "..."}}
+//requestId is added at the end of the pipeline, by withRequestId below: the
+//code that decides on an error does not need to know it
 export function error(
   status: number,
   code: ErrorCode,
@@ -69,4 +71,37 @@ export function unauthorized(reason: "missing" | "invalid"): Response {
   return error(401, "unauthorized", "The collection token is not valid.", {
     "WWW-Authenticate": `${REALM}, error="invalid_token"`,
   });
+}
+
+//the request id, on its way out (called once, in src/index.ts, on every
+//response, crashes included). it is a cross-cutting concern, like CORS:
+//added in one place, so no route can forget it.
+//- every response gets an X-Request-Id header (readable in curl and in the
+//  browser's network panel);
+//- an error response also gets it in its body, error.requestId, where the
+//  app's code can read it (a header would need CORS's Expose-Headers).
+//returns the error code too, for the request's log line.
+//error bodies are small (well under 1 KB) and always built by error()
+//above, so reading one back and writing it again costs almost nothing.
+export async function withRequestId(
+  response: Response,
+  requestId: string,
+): Promise<{ response: Response; code: ErrorCode | null }> {
+  const headers = new Headers(response.headers);
+  headers.set("X-Request-Id", requestId);
+  const init = { status: response.status, headers };
+
+  if (response.status < 400) {
+    return { response: new Response(response.body, init), code: null };
+  }
+
+  //the body as error() built it: code and message, not yet the id
+  const body = (await response.json()) as {
+    error: { code: ErrorCode; message: string };
+  };
+  const withId: ErrorResponse = { error: { ...body.error, requestId } };
+  return {
+    response: new Response(JSON.stringify(withId), init),
+    code: body.error.code,
+  };
 }

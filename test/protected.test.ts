@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateToken } from "../src/auth";
 import worker from "../src/index";
 import { routeDefinitions } from "../src/routes";
-import { ALLOWED, makeEnv, makeRequest } from "./helpers";
+import { ALLOWED, makeEnv, makeRequest, REQUEST_ID } from "./helpers";
 
 //the only routes anyone may call without a token. adding a route here is a
 //security decision: it must be made on purpose, in review, never by default.
@@ -79,6 +79,7 @@ describe.each(protectedRoutes)(
           code: "unauthorized",
           message:
             "Send the collection token in an Authorization: Bearer header.",
+          requestId: expect.stringMatching(REQUEST_ID),
         },
       });
     });
@@ -102,6 +103,7 @@ describe.each(protectedRoutes)(
         error: {
           code: "unauthorized",
           message: "The collection token is not valid.",
+          requestId: expect.stringMatching(REQUEST_ID),
         },
       });
     });
