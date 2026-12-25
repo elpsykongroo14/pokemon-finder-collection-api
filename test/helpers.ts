@@ -13,6 +13,11 @@ import worker from "../src/index";
 export const ALLOWED = "https://pokemon-finder-react-b8o.pages.dev";
 export const IP = "203.0.113.7"; //an address for documentation: never a real client
 
+//a version 4 UUID (crypto.randomUUID): the shape of every request id. the
+//"4" is the version; the next group starts with 8, 9, a or b (the variant)
+export const REQUEST_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 //the worker's fetch exects an incoming request: one that arrived from the
 //internet, on which cloudflare has 'request.cf' (data center, country...)
 //a plain 'new Request()' has the type of an outgoing request. this is the

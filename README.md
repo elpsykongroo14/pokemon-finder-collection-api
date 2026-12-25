@@ -72,8 +72,41 @@ Every error has the same shape:
    tables is one `db.batch`, which D1 runs as one transaction.
 
 Every response, errors included, gets `Vary: Origin`, plus
-`Access-Control-Allow-Origin` for allowed origins. An unexpected error becomes
-`500 internal_error` with a fixed message; the details go to the log only.
+`Access-Control-Allow-Origin` for allowed origins, and an `X-Request-Id`
+(repeated in error bodies). An unexpected error becomes `500 internal_error`
+with a fixed message; the details go to the log only.
+
+## Logs
+
+`src/log.ts` writes **one structured line per request** (an object, so Workers
+Logs indexes its fields) and one per internal error, both with the request's
+id:
+
+```js
+{
+  message: ("request",
+    requestId,
+    method,
+    route,
+    status,
+    code,
+    durationMs,
+    colo,
+    cfRay);
+}
+```
+
+- `route` is the route's pattern (`PUT /v1/collection/cards/:cardId`), never
+  the raw path; `unmatched` for a `404` or `405`.
+- **Never logged:** the token, any request header, the client IP, the query
+  string, bodies, the collection id. The type `RequestLog` is the allowlist: a
+  field that is not in it does not compile.
+- Cloudflare's automatic per-request log (the "invocation log") is **off**
+  (`observability.logs.invocation_logs` in `wrangler.jsonc`, decision D-C19):
+  it records request headers and the client IP.
+- Live: `npx wrangler tail`. Stored (up to 7 days on the Free plan): the
+  Worker's **Logs** tab in the Cloudflare dashboard. A user's error shows a
+  request id: search for it there.
 
 ## Who may call it from a browser (CORS)
 

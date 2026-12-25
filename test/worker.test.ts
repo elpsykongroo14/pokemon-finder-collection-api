@@ -8,7 +8,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { ALLOWED, IP, makeEnv, makeRequest } from "./helpers";
+import { ALLOWED, IP, makeEnv, makeRequest, REQUEST_ID } from "./helpers";
 
 afterEach(() => {
   vi.resetAllMocks();
@@ -103,7 +103,11 @@ describe("routing", () => {
 
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({
-      error: { code: "not_found", message: "No such route." },
+      error: {
+        code: "not_found",
+        message: "No such route.",
+        requestId: expect.stringMatching(REQUEST_ID),
+      },
     });
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ALLOWED);
   });
@@ -168,8 +172,10 @@ describe("rate limiting", () => {
 
 describe("unexpected errors", () => {
   it("turns into a 500 that carries CORS and reveals nothing internal, and are logged", async () => {
-    //silence the expected log line, and keep record of it
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    //silence the expected log lines and keep record of them (src/log.ts
+    //writes the request line with console.log, the error with console.error)
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { env } = makeEnv({ limiterThrows: true });
 
     const res = await worker.fetch(makeRequest(), env);
@@ -177,10 +183,34 @@ describe("unexpected errors", () => {
     expect(res.status).toBe(500);
     expect(res.headers.get("Access-Control-Allow-Origin")).toBe(ALLOWED);
     const text = await res.text();
-    expect(JSON.parse(text)).toEqual({
-      error: { code: "internal_error", message: "Something went wrong." },
+    const body = JSON.parse(text) as { error: { requestId: string } };
+    expect(body).toEqual({
+      error: {
+        code: "internal_error",
+        message: "Something went wrong.",
+        requestId: expect.stringMatching(REQUEST_ID),
+      },
     });
     expect(text).not.toContain("secret-detail");
+    expect(res.headers.get("X-Request-Id")).toBe(body.error.requestId);
+
+    //one internal error line, with the details the client never sees, under
+    //the same id as the response, then the request's own line
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]?.[0]).toMatchObject({
+      message: "internal error",
+      requestId: body.error.requestId,
+      error: { message: expect.stringContaining("secret-detail") },
+    });
     expect(log).toHaveBeenCalledTimes(1);
+    expect(error.mock.invocationCallOrder[0]).toBeLessThan(
+      log.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(log.mock.calls[0]?.[0]).toMatchObject({
+      message: "request",
+      requestId: body.error.requestId,
+      status: 500,
+      code: "internal_error",
+    });
   });
 });

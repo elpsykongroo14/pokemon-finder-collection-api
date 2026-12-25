@@ -20,6 +20,7 @@ import {
   makeEnv,
   makeRequest,
   putCardRequest,
+  REQUEST_ID,
 } from "./helpers";
 
 afterEach(() => {
@@ -77,6 +78,7 @@ describe.each(protectedRoutes)("%s", (_label, method, path) => {
         code: "rate_limited",
         message:
           "Too many requests for this collection. Try again in a minute.",
+        requestId: expect.stringMatching(REQUEST_ID),
       },
     });
   });

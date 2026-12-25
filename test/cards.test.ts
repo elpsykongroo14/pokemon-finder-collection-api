@@ -15,6 +15,7 @@ import {
   createCollection,
   makeEnv,
   makeRequest,
+  REQUEST_ID,
   putCardRequest as putRequest,
 } from "./helpers";
 
@@ -332,6 +333,7 @@ describe("PUT /v1/collection/cards/{cardId}: the quota", () => {
       error: {
         code: "quota_exceeded",
         message: `A collection can own at most ${CARD_QUOTA} different cards.`,
+        requestId: expect.stringMatching(REQUEST_ID),
       },
     });
     expect(await storedCards()).toEqual([]);

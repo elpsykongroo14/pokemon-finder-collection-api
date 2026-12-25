@@ -23,6 +23,9 @@ The examples were captured from `wrangler dev`. Tokens are shortened to
   2,048 bytes.
 - **Responses** carry `Cache-Control: no-store` (they are about one user's
   data) and `X-Content-Type-Options: nosniff`.
+- **Every response** carries `X-Request-Id`: a random id (a version 4 UUID)
+  that names this request in the API's logs. It is never taken from the
+  request. Errors repeat it in their body (below).
 - **Timestamps** never leave the server.
 
 ### Authentication
@@ -89,16 +92,21 @@ A client that has not authenticated never learns what a valid body looks like.
 ### Errors
 
 Every error has the same shape. Clients decide on `code`; `message` is for
-people and logs.
+people and logs; `requestId` (the same as the `X-Request-Id` header) is what a
+client shows with an error, so a report can be matched to its log line.
 
 ```json
 {
   "error": {
     "code": "invalid_quantity",
-    "message": "quantity must be an integer from 1 to 99"
+    "message": "quantity must be an integer from 1 to 99",
+    "requestId": "3f1c2a9e-7b4d-4e0a-9c55-0d2f8b6a1e47"
   }
 }
 ```
+
+`requestId` was added in C5 (2026-12). It is additive, so the contract is
+still version 1.
 
 | Status | Code                     | Meaning                                                          |
 | ------ | ------------------------ | ---------------------------------------------------------------- |
