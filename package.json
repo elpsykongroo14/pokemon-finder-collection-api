@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler d1 migrations apply collection-api --local && wrangler dev",
-    "types": "wrangler types",
-    "typecheck": "wrangler types && tsc --noEmit",
+    "types": "wrangler types --strict-vars=false",
+    "typecheck": "wrangler types --strict-vars=false && tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
